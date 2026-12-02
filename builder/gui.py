@@ -185,88 +185,89 @@ UI_STRINGS: dict[str, dict[str, str]] = {
 }
 
 PORT_STYLESHEET = """
-QMainWindow { background-color: #16100a; }
+/* Echoes of Wisdom PS5 Builder — Tri Wisdom Teal & Echo Gold Theme */
+QMainWindow { background-color: #07161c; }
 QWidget {
-    color: #f2ead8;
+    color: #eef7f4;
     font-family: 'Segoe UI', 'SF Pro Text', 'Inter', 'Ubuntu', 'Noto Sans', sans-serif;
     font-size: 12.5px;
 }
-QLabel { background: transparent; color: #e6dac4; font-weight: 500; }
+QLabel { background: transparent; color: #d5ece6; font-weight: 500; }
 #BannerCard {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #231910, stop:0.6 #1b130c, stop:1 #16100a);
-    border: 1px solid #6b5338;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0f2c36, stop:0.55 #0b2028, stop:1 #16142c);
+    border: 1px solid #2a7f78;
     border-radius: 10px;
 }
 #BannerTitle {
-    background: transparent; color: #f5c451;
+    background: transparent; color: #f2c96b;
     font-family: 'Cinzel', 'Georgia', 'DejaVu Serif', serif;
     font-size: 19px; font-weight: 800; letter-spacing: 1.4px;
 }
-#BannerSubtitle { background: transparent; color: #d6c8ad; font-size: 12.5px; font-weight: 500; }
+#BannerSubtitle { background: transparent; color: #9be7da; font-size: 12.5px; font-weight: 500; }
 #VersionBadgePill {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2d2113, stop:1 #1a130a);
-    border: 1px solid #a87e3c; border-radius: 12px; color: #f5c451;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #143b45, stop:1 #0b222a);
+    border: 1px solid #2ee6c5; border-radius: 12px; color: #5ef2d6;
     font-family: 'Cinzel', 'Georgia', 'DejaVu Serif', serif;
     font-size: 11px; font-weight: 700; letter-spacing: 0.9px; padding: 4px 12px;
 }
 QGroupBox {
-    background-color: #1c150e; border: 1px solid #5c4932; border-radius: 9px;
+    background-color: #0b1f27; border: 1px solid #1e565a; border-radius: 9px;
     margin-top: 11px; padding: 10px 12px 9px 12px; font-size: 12.5px; font-weight: 800;
-    color: #f5c451; letter-spacing: 0.3px;
+    color: #f2c96b; letter-spacing: 0.3px;
 }
 QGroupBox::title {
     subcontrol-origin: margin; subcontrol-position: top left; left: 12px; top: 1px;
-    padding: 0 7px; background-color: #16100a; color: #f5c451;
+    padding: 0 7px; background-color: #07161c; color: #5ef2d6;
 }
 QTabWidget::pane {
-    background-color: #16100a; border: 1px solid #5c4932;
+    background-color: #07161c; border: 1px solid #1e565a;
     border-radius: 0px 9px 9px 9px; top: -1px; padding: 8px;
 }
 QTabBar::tab {
-    background-color: #241b0f; border: 1px solid #5c4932; border-bottom: none;
+    background-color: #0c242d; border: 1px solid #1e565a; border-bottom: none;
     border-top-left-radius: 7px; border-top-right-radius: 7px;
-    padding: 7px 20px; margin-right: 4px; font-size: 12.5px; font-weight: 700; color: #c9b99a;
+    padding: 7px 20px; margin-right: 4px; font-size: 12.5px; font-weight: 700; color: #9ec4be;
 }
-QTabBar::tab:hover { background-color: #4e3d28; color: #ffffff; }
+QTabBar::tab:hover { background-color: #143a44; color: #ffffff; }
 QTabBar::tab:selected {
-    background-color: #4e3d28; border: 1px solid #e5ab47;
-    border-bottom: 1px solid #4e3d28; color: #ffffff;
+    background-color: #143a44; border: 1px solid #2ee6c5;
+    border-bottom: 1px solid #143a44; color: #f2c96b;
 }
 QLineEdit, QComboBox, QSpinBox {
-    background-color: #140f0a; border: 1px solid #5c4932; border-radius: 5px;
-    padding: 5px 10px; min-height: 20px; color: #f2ead8;
-    selection-background-color: #cc8b28; selection-color: #ffffff;
+    background-color: #061217; border: 1px solid #1e565a; border-radius: 5px;
+    padding: 5px 10px; min-height: 20px; color: #eef7f4;
+    selection-background-color: #20a894; selection-color: #ffffff;
 }
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border: 1px solid #e5ab47; background-color: #19120b; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border: 1px solid #2ee6c5; background-color: #0a1d24; }
 QComboBox QAbstractItemView {
-    background-color: #19130b; border: 1px solid #e5ab47;
-    selection-background-color: #cc8b28; selection-color: #ffffff; color: #f2ead8; padding: 4px;
+    background-color: #0a1d24; border: 1px solid #2ee6c5;
+    selection-background-color: #20a894; selection-color: #ffffff; color: #eef7f4; padding: 4px;
 }
 QPlainTextEdit {
-    background-color: #110c08; border: 1px solid #4a3a28; border-radius: 6px;
-    padding: 8px 10px; color: #e8dec8;
+    background-color: #050f13; border: 1px solid #19444a; border-radius: 6px;
+    padding: 8px 10px; color: #d5ece6;
     font-family: 'JetBrains Mono', 'Cascadia Mono', 'DejaVu Sans Mono', monospace;
     font-size: 11.5px;
 }
-QCheckBox { background: transparent; color: #e6dac4; spacing: 8px; padding: 3px 2px; }
+QCheckBox { background: transparent; color: #d5ece6; spacing: 8px; padding: 3px 2px; }
 QCheckBox::indicator {
     width: 16px; height: 16px; border-radius: 4px;
-    border: 1px solid #755c3e; background-color: #140f0a;
+    border: 1px solid #2a7f78; background-color: #061217;
 }
-QCheckBox::indicator:checked { background-color: #cc8b28; border: 1px solid #f5c451; }
+QCheckBox::indicator:checked { background-color: #2ee6c5; border: 1px solid #f2c96b; }
 QPushButton {
-    background-color: #4e3d28; border: 1px solid #6b5338; border-radius: 6px;
-    padding: 7px 14px; min-height: 20px; font-size: 12.5px; font-weight: 700; color: #f2ead8;
+    background-color: #12343e; border: 1px solid #2a7f78; border-radius: 6px;
+    padding: 7px 14px; min-height: 20px; font-size: 12.5px; font-weight: 700; color: #eef7f4;
 }
-QPushButton:hover { background-color: #5c4830; border-color: #e5ab47; color: #ffffff; }
-QPushButton:disabled { color: #7a6e58; background-color: #2b2217; border-color: #3d2f1f; }
+QPushButton:hover { background-color: #1a4956; border-color: #5ef2d6; color: #ffffff; }
+QPushButton:disabled { color: #5f7c78; background-color: #0b1b21; border-color: #163338; }
 QPushButton#primaryBtn {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #cc8b28, stop:0.5 #b3761e, stop:1 #8f5b12);
-    border: 1px solid #e5ab47; border-radius: 7px; padding: 9px 18px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #26b8a0, stop:0.5 #1c9683, stop:1 #136e61);
+    border: 1px solid #f2c96b; border-radius: 7px; padding: 9px 18px;
     font-size: 13px; font-weight: 800; color: #ffffff; letter-spacing: 0.4px;
 }
 QPushButton#primaryBtn:hover {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #db9832, stop:0.5 #cc8b28, stop:1 #a66a16);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2ee6c5, stop:0.5 #20a894, stop:1 #168070);
     border: 1px solid #ffffff;
 }
 """
@@ -867,6 +868,10 @@ class PS5PortBuilderWindow(QMainWindow):
     def _set_busy(self, busy: bool) -> None:
         for btn in (self.btn_check, self.btn_build, self.btn_prompts, self.btn_artwork, self.btn_deploy):
             btn.setEnabled(not busy)
+        if hasattr(self, "tabs"):
+            self.tabs.setEnabled(not busy)
+        if hasattr(self, "lang_combo"):
+            self.lang_combo.setEnabled(not busy)
 
     def _start_worker(self, task: Callable[[Callable[[str], None]], str]) -> None:
         t = UI_STRINGS[self._lang]

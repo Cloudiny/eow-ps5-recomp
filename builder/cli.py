@@ -45,7 +45,8 @@ from builder.ftp_deploy import (
 )
 from builder.game_source import resolve_game_source
 
-UPSTREAM_ROOT = PROJECT_ROOT.parent / UPSTREAM_REPO_NAME
+_VENDORED_UPSTREAM = PROJECT_ROOT / "third_party" / "upstream"
+UPSTREAM_ROOT = _VENDORED_UPSTREAM if (_VENDORED_UPSTREAM / "runtime").is_dir() else PROJECT_ROOT.parent / UPSTREAM_REPO_NAME
 SDK_DIR = PROJECT_ROOT / "third_party" / "ps5-sdk"
 HEADERS_DIR = PROJECT_ROOT / "build" / "ps5-headers"
 CAPS_PATH = PROJECT_ROOT / "docs" / "ps5_vk_caps.json"

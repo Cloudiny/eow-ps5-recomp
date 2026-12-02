@@ -226,6 +226,10 @@ void plat_thread_name(const char *name) {
     }
 }
 
+uint32_t plat_thread_id(void) {
+    return (uint32_t)(uintptr_t)pthread_self();
+}
+
 void plat_thread_core(int role) {
     (void)role;
 }

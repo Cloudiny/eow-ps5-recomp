@@ -19,6 +19,10 @@ extern void plat_sleep_ns(uint64_t ns);
 extern int port_display_create_surface(VkInstance instance, VkSurfaceKHR *out_surface, uint32_t *out_w, uint32_t *out_h) __attribute__((weak));
 extern int port_pad_init(void) __attribute__((weak));
 extern int port_pad_poll(void) __attribute__((weak));
+extern int port_pad_slot_open(int slot) __attribute__((weak));
+extern int port_pad_slot_connected(int slot) __attribute__((weak));
+extern uint32_t port_pad_buttons(int slot) __attribute__((weak));
+extern int16_t port_pad_axis(int slot, int axis) __attribute__((weak));
 extern int port_audio_open(int sample_rate, int channels) __attribute__((weak));
 extern int port_audio_write(const void *pcm, int bytes) __attribute__((weak));
 extern void port_audio_close(void) __attribute__((weak));
@@ -211,4 +215,91 @@ void SDLCALL SDL_DestroyAudioStream(SDL_AudioStream *stream) {
     if (!stream) return;
     if (port_audio_close) port_audio_close();
     free(stream);
+}
+
+/* ---- Misc window/event/memory helpers ---- */
+
+void SDLCALL SDL_free(void *mem) { free(mem); }
+
+bool SDLCALL SDL_SetHint(const char *name, const char *value) {
+    (void)name;
+    (void)value;
+    return true;
+}
+
+bool SDLCALL SDL_SetWindowFullscreen(SDL_Window *window, bool fullscreen) {
+    (void)window;
+    (void)fullscreen;
+    return true;
+}
+
+bool SDLCALL SDL_WaitEventTimeout(SDL_Event *event, Sint32 timeoutMS) {
+    (void)event;
+    if (port_pad_poll) (void)port_pad_poll();
+    if (timeoutMS > 0) plat_sleep_ns((uint64_t)timeoutMS * 1000000ull);
+    return false;
+}
+
+/* ---- DualSense gamepad shim (wired to ps5/port_input_ps5.c) ---- */
+
+struct SDL_Gamepad {
+    int slot;
+};
+
+static struct SDL_Gamepad g_pads[4] = {{0}, {1}, {2}, {3}};
+
+SDL_JoystickID * SDLCALL SDL_GetGamepads(int *count) {
+    if (port_pad_init) (void)port_pad_init();
+    if (port_pad_poll) (void)port_pad_poll();
+    SDL_JoystickID *ids = (SDL_JoystickID *)calloc(5, sizeof(SDL_JoystickID));
+    int n = 0;
+    if (ids) {
+        for (int s = 0; s < 4; s++) {
+            if (port_pad_slot_connected && port_pad_slot_connected(s)) {
+                ids[n++] = (SDL_JoystickID)(s + 1);
+            }
+        }
+        if (n == 0) {
+            ids[n++] = 1; /* Expose primary DualSense slot 0 */
+        }
+    }
+    if (count) *count = n;
+    return ids;
+}
+
+SDL_Gamepad * SDLCALL SDL_OpenGamepad(SDL_JoystickID instance_id) {
+    int slot = (int)instance_id - 1;
+    if (slot < 0 || slot >= 4) return NULL;
+    if (port_pad_slot_open) (void)port_pad_slot_open(slot);
+    return &g_pads[slot];
+}
+
+void SDLCALL SDL_CloseGamepad(SDL_Gamepad *gamepad) {
+    (void)gamepad;
+}
+
+SDL_JoystickID SDLCALL SDL_GetGamepadID(SDL_Gamepad *gamepad) {
+    return gamepad ? (SDL_JoystickID)(gamepad->slot + 1) : 0;
+}
+
+const char * SDLCALL SDL_GetGamepadName(SDL_Gamepad *gamepad) {
+    (void)gamepad;
+    return "PS5 DualSense Wireless Controller";
+}
+
+SDL_GamepadType SDLCALL SDL_GetGamepadType(SDL_Gamepad *gamepad) {
+    (void)gamepad;
+    return SDL_GAMEPAD_TYPE_PS5;
+}
+
+bool SDLCALL SDL_GetGamepadButton(SDL_Gamepad *gamepad, SDL_GamepadButton button) {
+    if (!gamepad || !port_pad_buttons) return false;
+    uint32_t mask = port_pad_buttons(gamepad->slot);
+    if ((int)button < 0 || (int)button >= 32) return false;
+    return (mask & (1u << (unsigned)button)) != 0;
+}
+
+Sint16 SDLCALL SDL_GetGamepadAxis(SDL_Gamepad *gamepad, SDL_GamepadAxis axis) {
+    if (!gamepad || !port_pad_axis) return 0;
+    return (Sint16)port_pad_axis(gamepad->slot, (int)axis);
 }
