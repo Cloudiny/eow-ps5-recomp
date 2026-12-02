@@ -41,6 +41,7 @@ struct SDL_AudioStream {
     SDL_AudioSpec spec;
     float gain;
     int paused;
+    uint64_t queued_until_ns;
 };
 
 static struct SDL_Window g_window = {1920, 1080};
@@ -294,13 +295,30 @@ bool SDLCALL SDL_SetAudioStreamGain(SDL_AudioStream *stream, float gain) {
     return true;
 }
 
+static uint64_t audio_bytes_per_sec(const SDL_AudioStream *stream) {
+    uint64_t freq = (stream && stream->spec.freq > 0) ? (uint64_t)stream->spec.freq : 48000ull;
+    uint64_t ch = (stream && stream->spec.channels > 0) ? (uint64_t)stream->spec.channels : 2ull;
+    uint64_t bps = (stream && (stream->spec.format == SDL_AUDIO_F32)) ? 4ull : 2ull;
+    return freq * ch * bps;
+}
+
 int SDLCALL SDL_GetAudioStreamQueued(SDL_AudioStream *stream) {
-    (void)stream;
-    return 0;
+    if (!stream) return 0;
+    uint64_t now = plat_now_ns();
+    if (now >= stream->queued_until_ns) return 0;
+    uint64_t rem_ns = stream->queued_until_ns - now;
+    uint64_t bps = audio_bytes_per_sec(stream);
+    uint64_t bytes = (uint64_t)(((__uint128_t)rem_ns * bps) / 1000000000ull);
+    return bytes > 0x7fffffffu ? 0x7fffffff : (int)bytes;
 }
 
 bool SDLCALL SDL_PutAudioStreamData(SDL_AudioStream *stream, const void *buf, int len) {
     if (!stream || !buf || len <= 0) return false;
+    uint64_t now = plat_now_ns();
+    uint64_t base = (stream->queued_until_ns > now) ? stream->queued_until_ns : now;
+    uint64_t bps = audio_bytes_per_sec(stream);
+    uint64_t dur_ns = (uint64_t)(((__uint128_t)(uint64_t)len * 1000000000ull) / bps);
+    stream->queued_until_ns = base + dur_ns;
     if (port_audio_write) (void)port_audio_write(buf, len);
     return true;
 }

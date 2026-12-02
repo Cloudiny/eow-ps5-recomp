@@ -247,8 +247,10 @@ void plat_sleep_until_ns(uint64_t t) {
 }
 
 void plat_thread_priority(int prio) {
-    int sce_prio = prio > 0 ? 512 : 700;
-    (void)scePthreadSetprio(pthread_self(), sce_prio);
+    /* Keep fair scheduling on OrbisOS: strict RT priority (512) allows a busy guest
+     * thread to starve vsync and the main game thread (700) for minutes. */
+    (void)prio;
+    (void)scePthreadSetprio(pthread_self(), 700);
 }
 
 void plat_thread_realtime(uint64_t period_ns) {
