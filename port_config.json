@@ -1,0 +1,16 @@
+{
+  "slug": "eow",
+  "title": "The Legend of Zelda: Echoes of Wisdom",
+  "app_name": "PS5EowBuilder",
+  "title_id": "PPSA99203",
+  "upstream_repo": "EoWRecomp",
+  "data_slug": "eow-ps5",
+  "ini_name": "eow.ini",
+  "runtime_lib": "libeowrt_ps5.a",
+  "xlate_bin": "eow_xlate",
+  "env_prefix": "EOW",
+  "c_prefix": "eow",
+  "scenario": "monolithic_platform",
+  "code_base": "0x40000000",
+  "flexible_memory_bytes": 1073741824
+}
