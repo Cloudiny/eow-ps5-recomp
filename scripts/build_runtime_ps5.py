@@ -270,7 +270,7 @@ def generate_eow_generated_headers(inc_dir: Path) -> str:
 
 def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
     """Apply clean staged PS5 patches without mutating upstream."""
-    if rel in ("dispatch.c", "ipc.c", "main.c", "nvn/vulkan/device.c"):
+    if rel in ("dispatch.c", "ipc.c", "kernel.c", "main.c", "nvn/vulkan/device.c", "nvn/vulkan/shaders.c"):
         text = src.read_text(encoding="utf-8")
         patched = text.replace(
             "#elif defined(__linux__)", "#elif defined(__linux__) || defined(PORT_PS5)"
@@ -278,6 +278,31 @@ def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
             "#if defined(_WIN32) || defined(__linux__)",
             "#if defined(_WIN32) || defined(__linux__) || defined(PORT_PS5)",
         )
+        if rel == "nvn/vulkan/shaders.c":
+            patched = (
+                "extern const char *port_ps5_data_root(void);\n"
+                + patched.replace(
+                    'char path[64];\n    snprintf(path, sizeof path, "cache/spirv/%016llx.spv", (unsigned long long)h);',
+                    'char path[384];\n    snprintf(path, sizeof path, "%s/shader-cache/%016llx.spv", port_ps5_data_root(), (unsigned long long)h);',
+                ).replace(
+                    'char path[64], tmp[80];\n    snprintf(path, sizeof path, "cache/spirv/%016llx.spv", (unsigned long long)h);',
+                    'char path[384], tmp[416];\n    snprintf(path, sizeof path, "%s/shader-cache/%016llx.spv", port_ps5_data_root(), (unsigned long long)h);',
+                ).replace(
+                    'mkdir("cache", 0755); mkdir("cache/spirv", 0755);',
+                    'char _sc_dir[320]; snprintf(_sc_dir, sizeof _sc_dir, "%s/shader-cache", port_ps5_data_root()); mkdir(_sc_dir, 0777);',
+                )
+            )
+        if rel == "kernel.c":
+            # PS5 flexible memory (FMEM) is ~1000 MiB total; 256 MiB host stack per guest thread
+            # exhausts FMEM after 2-3 threads (ENOMEM). 8 MiB per thread fits 32+ threads cleanly.
+            patched = patched.replace(
+                "pthread_attr_setstacksize(&attr, 256ull << 20);",
+                "pthread_attr_setstacksize(&attr, 8ull << 20);",
+            ).replace(
+                "pthread_create(&t->host, &attr, thread_main, t);",
+                'int _ps5_prc = pthread_create(&t->host, &attr, thread_main, t); '
+                'if (_ps5_prc != 0) LOG("[kernel] pthread_create FAILED rc=%d handle=0x%x\\n", _ps5_prc, t->handle);',
+            )
         if rel == "nvn/vulkan/device.c":
             patched = (
                 "extern void plat_terminate(void);\n"

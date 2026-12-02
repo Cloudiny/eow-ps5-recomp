@@ -24,9 +24,38 @@
 
 #include <ps5platform/kernel.h>
 #include <ps5platform/klog.h>
+#include <ps5platform/libc.h>
 
 #include "port_plat_ps5.h"
 #include "platform.h"
+
+/* PS5 title sandbox interpositions: libc's getcwd/realpath fault (__getcwd is
+ * libkernel_sys-only), access() returns EPERM, and chdir() is sandbox-refused. */
+static char g_ps5_cwd[1024];
+
+int chdir(const char *path) {
+    struct stat st;
+    if (!path || !*path || stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        errno = ENOENT;
+        return -1;
+    }
+    snprintf(g_ps5_cwd, sizeof(g_ps5_cwd), "%s", path);
+    return 0;
+}
+
+char *getcwd(char *buf, size_t size) {
+    if (g_ps5_cwd[0]) {
+        if (!buf) return strdup(g_ps5_cwd);
+        if (size == 0) { errno = EINVAL; return NULL; }
+        if (strlen(g_ps5_cwd) + 1 > size) { errno = ERANGE; return NULL; }
+        memcpy(buf, g_ps5_cwd, strlen(g_ps5_cwd) + 1);
+        return buf;
+    }
+    return ps5_getcwd(buf, size);
+}
+
+char *realpath(const char *path, char *resolved) { return ps5_realpath(path, resolved); }
+int access(const char *path, int mode) { return ps5_access(path, mode); }
 
 /* External PS5 kernel/system service symbols (provided by PS5 SDK stubs) */
 extern uint64_t sceKernelReadTsc(void);
@@ -151,17 +180,24 @@ void port_ps5_init_platform(void) {
 
 bool plat_reserve_guest(uint64_t lo, uint64_t hi) {
     if (hi <= lo) return false;
-    return plat_mem_reserve(lo, hi - lo, 0) == 0;
+    if (!plat_mem_reserve(lo, hi - lo, 0)) return false;
+    return plat_mem_protect(lo, hi - lo, PLAT_PROT_RW) != 0;
 }
 
 void plat_commit(uint64_t addr, uint64_t size) {
     if (size == 0) return;
-    (void)port_ps5_mem_back_range(addr, size, 1);
+    int prc = plat_mem_protect(addr, size, PLAT_PROT_RW);
+    int brc = port_ps5_mem_back_range(addr, size, 1);
+    if (!prc || !brc) {
+        fprintf(stderr, "[eow-ps5] plat_commit(0x%llx, 0x%llx) protect=%d back=%d\n",
+                (unsigned long long)addr, (unsigned long long)size, prc, brc);
+    }
 }
 
 bool plat_reset_guest(uint64_t lo, uint64_t hi) {
     if (hi <= lo) return false;
-    return plat_mem_decommit(lo, hi - lo) == 0;
+    if (!plat_mem_decommit(lo, hi - lo)) return false;
+    return plat_mem_protect(lo, hi - lo, PLAT_PROT_RW) != 0;
 }
 
 int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, uint64_t *page) {
@@ -174,7 +210,7 @@ int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, u
 }
 
 int plat_protect(uint64_t addr, uint64_t size, int prot) {
-    return plat_mem_protect(addr, size, prot);
+    return plat_mem_protect(addr, size, prot) ? 0 : -1;
 }
 
 /* ---- time & threading (calibrated TSC) ---- */
@@ -241,19 +277,66 @@ void plat_frame_work(uint64_t busy_ns, uint64_t target_ns) {
 
 /* ---- process ---- */
 
+static void eow_crash_sig_handler(int sig, siginfo_t *si, void *uc) {
+    (void)uc;
+    char buf[160];
+    uintptr_t addr = si ? (uintptr_t)si->si_addr : 0;
+    int n = snprintf(buf, sizeof(buf),
+                     "[eow-ps5] FATAL SIGNAL sig=%d code=%d addr=0x%llx\n",
+                     sig, si ? si->si_code : 0, (unsigned long long)addr);
+    if (n > 0) (void)write(STDERR_FILENO, buf, (size_t)n);
+    _exit(128 + sig);
+}
+
+static void *eow_watchdog_thread(void *arg) {
+    (void)arg;
+    plat_thread_name("eow-watchdog");
+    for (int tick = 1; tick <= 3; ++tick) {
+        plat_sleep_ns(6000000000ull); /* 6s */
+        uint64_t pres = renderer_present_count ? renderer_present_count() : 0;
+        fprintf(stderr, "[eow-ps5] watchdog tick=%d presents=%llu\n",
+                tick, (unsigned long long)pres);
+        if (pres == 0 && kernel_dump_threads) {
+            kernel_dump_threads();
+        }
+        fflush(stderr);
+    }
+    return NULL;
+}
+
 void plat_init(void) {
     port_ps5_init_platform();
     const char *root = port_ps5_data_root();
     if (root && *root) {
         setenv("EOWRECOMP_DATA_ROOT", root, 0);
+        char save_path[320];
+        snprintf(save_path, sizeof(save_path), "%s/saves", root);
+        setenv("EOWRECOMP_SAVE_DIR", save_path, 0);
         char log_path[320];
         snprintf(log_path, sizeof(log_path), "%s/logs/eow.log", root);
         if (freopen(log_path, "w", stderr) != NULL) {
-            setvbuf(stderr, NULL, _IOLBF, 0);
-            (void)dup2(STDERR_FILENO, STDOUT_FILENO);
+            setvbuf(stderr, NULL, _IONBF, 0);
+            int fd = fileno(stderr);
+            if (fd >= 0) {
+                if (fd != STDERR_FILENO) (void)dup2(fd, STDERR_FILENO);
+                (void)dup2(fd, STDOUT_FILENO);
+            }
+            fprintf(stderr, "[eow-ps5] plat_init ok: root=%s\n", root);
+            fflush(stderr);
         }
     }
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = eow_crash_sig_handler;
+    sa.sa_flags = SA_SIGINFO;
+    (void)sigaction(SIGSYS, &sa, NULL);
+    (void)sigaction(SIGILL, &sa, NULL);
+    (void)sigaction(SIGABRT, &sa, NULL);
     setenv("EOWRECOMP_NO_LAUNCHER", "1", 0);
+    pthread_t wd;
+    if (pthread_create(&wd, NULL, eow_watchdog_thread, NULL) == 0) {
+        (void)pthread_detach(wd);
+    }
 }
 
 bool plat_exe_path(char *buf, size_t size) {

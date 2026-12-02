@@ -22,19 +22,25 @@ SECTIONS {
 
     hle_impls : {
         PROVIDE_HIDDEN(__start_hle_impls = .);
-        KEEP(*(hle_impls))
+        KEEP(*(.hle$a))
+        KEEP(*(hle_impls .hle$m))
+        KEEP(*(.hle$z))
         PROVIDE_HIDDEN(__stop_hle_impls = .);
     } : data
 
     resets : {
         PROVIDE_HIDDEN(__start_resets = .);
-        KEEP(*(resets))
+        KEEP(*(.rst$a))
+        KEEP(*(resets .rst$m))
+        KEEP(*(.rst$z))
         PROVIDE_HIDDEN(__stop_resets = .);
     } : data
 
     services : {
         PROVIDE_HIDDEN(__start_services = .);
-        KEEP(*(services))
+        KEEP(*(.svc$a))
+        KEEP(*(services .svc$m))
+        KEEP(*(.svc$z))
         PROVIDE_HIDDEN(__stop_services = .);
     } : data
 } INSERT AFTER .data;

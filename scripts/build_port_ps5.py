@@ -1320,11 +1320,39 @@ def compile_eow_main_obj(build_dir: Path, mode: str, kit_data: dict[str, Any], s
     old_root_line = 'const char *root = "extracted";  // (in the data root)'
     if old_root_line in main_txt:
         new_root_line = (
-            'const char *root = "extracted";  // (in the data root)\n'
-            '    struct stat _ps5_st;\n'
-            '    if (stat("extracted/exefs/main", &_ps5_st) != 0 && stat("game/exefs/main", &_ps5_st) == 0) root = "game";'
+            'setvbuf(stderr, NULL, _IONBF, 0);\n'
+            '    fprintf(stderr, "[eow-ps5] main: entering rt_paths_init\\n");\n'
+            '    const char *root = "extracted";  // (in the data root)'
         )
         main_txt = "#include <sys/stat.h>\n" + main_txt.replace(old_root_line, new_root_line, 1)
+    old_paths_line = 'rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)'
+    if old_paths_line in main_txt:
+        new_paths_line = (
+            'rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)\n'
+            '    static char _ps5_game_root[1200];\n'
+            '    char _ps5_probe[1300];\n'
+            '    struct stat _ps5_st;\n'
+            '    snprintf(_ps5_probe, sizeof _ps5_probe, "%s/extracted/exefs/main", rt_data_root());\n'
+            '    if (stat(_ps5_probe, &_ps5_st) == 0) {\n'
+            '        snprintf(_ps5_game_root, sizeof _ps5_game_root, "%s/extracted", rt_data_root());\n'
+            '        root = _ps5_game_root;\n'
+            '    } else {\n'
+            '        snprintf(_ps5_probe, sizeof _ps5_probe, "%s/game/exefs/main", rt_data_root());\n'
+            '        if (stat(_ps5_probe, &_ps5_st) == 0) {\n'
+            '            snprintf(_ps5_game_root, sizeof _ps5_game_root, "%s/game", rt_data_root());\n'
+            '            root = _ps5_game_root;\n'
+            '        }\n'
+            '    }\n'
+            '    fprintf(stderr, "[eow-ps5] main: rt_paths_init ok, root=%s\\n", root);'
+        )
+        main_txt = main_txt.replace(old_paths_line, new_paths_line, 1)
+    old_ui_line = 'ui_window_init();'
+    if old_ui_line in main_txt:
+        main_txt = main_txt.replace(
+            old_ui_line,
+            'fprintf(stderr, "[eow-ps5] main: calling ui_window_init()\\n");\n        ui_window_init();\n        fprintf(stderr, "[eow-ps5] main: ui_window_init() ok, calling boot(%s)\\n", root);',
+            1,
+        )
         staged_main = stage_dir / "main.c"
         write_if_changed(staged_main, main_txt)
     inc_dir = build_dir / "inc"

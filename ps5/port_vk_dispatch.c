@@ -90,6 +90,8 @@ static PFN_vkCmdDrawIndexed s_pfn_vkCmdDrawIndexed = NULL;
 static uint64_t s_gen_vkCmdDrawIndexed = 0u;
 static PFN_vkCmdDrawIndexedIndirect s_pfn_vkCmdDrawIndexedIndirect = NULL;
 static uint64_t s_gen_vkCmdDrawIndexedIndirect = 0u;
+static PFN_vkCmdDrawIndirect s_pfn_vkCmdDrawIndirect = NULL;
+static uint64_t s_gen_vkCmdDrawIndirect = 0u;
 static PFN_vkCmdEndQuery s_pfn_vkCmdEndQuery = NULL;
 static uint64_t s_gen_vkCmdEndQuery = 0u;
 static PFN_vkCmdEndRendering s_pfn_vkCmdEndRendering = NULL;
@@ -1022,6 +1024,22 @@ VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndexedIndirect(VkCommandBuffer commandBuffe
         if (fn && __atomic_load_n(&g_port_vk_dev_gen, __ATOMIC_ACQUIRE) == cur_gen) {
             __atomic_store_n(&s_pfn_vkCmdDrawIndexedIndirect, fn, __ATOMIC_RELEASE);
             __atomic_store_n(&s_gen_vkCmdDrawIndexedIndirect, cur_gen, __ATOMIC_RELEASE);
+        }
+    }
+    if (fn) { fn(commandBuffer, buffer, offset, drawCount, stride); }
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride) {
+    uint64_t cur_gen = __atomic_load_n(&g_port_vk_dev_gen, __ATOMIC_ACQUIRE);
+    uint64_t cached_gen = __atomic_load_n(&s_gen_vkCmdDrawIndirect, __ATOMIC_ACQUIRE);
+    PFN_vkCmdDrawIndirect fn = (__builtin_expect(cached_gen == cur_gen, 1))
+                        ? __atomic_load_n(&s_pfn_vkCmdDrawIndirect, __ATOMIC_ACQUIRE)
+                        : NULL;
+    if (__builtin_expect(!fn, 0)) {
+        fn = (PFN_vkCmdDrawIndirect)port_vk_resolve_device("vkCmdDrawIndirect", VK_NULL_HANDLE);
+        if (fn && __atomic_load_n(&g_port_vk_dev_gen, __ATOMIC_ACQUIRE) == cur_gen) {
+            __atomic_store_n(&s_pfn_vkCmdDrawIndirect, fn, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_gen_vkCmdDrawIndirect, cur_gen, __ATOMIC_RELEASE);
         }
     }
     if (fn) { fn(commandBuffer, buffer, offset, drawCount, stride); }
