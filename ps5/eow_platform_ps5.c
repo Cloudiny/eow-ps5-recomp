@@ -246,7 +246,14 @@ void plat_init(void) {
     const char *root = port_ps5_data_root();
     if (root && *root) {
         setenv("EOWRECOMP_DATA_ROOT", root, 0);
+        char log_path[320];
+        snprintf(log_path, sizeof(log_path), "%s/logs/eow.log", root);
+        if (freopen(log_path, "w", stderr) != NULL) {
+            setvbuf(stderr, NULL, _IOLBF, 0);
+            (void)dup2(STDERR_FILENO, STDOUT_FILENO);
+        }
     }
+    setenv("EOWRECOMP_NO_LAUNCHER", "1", 0);
 }
 
 bool plat_exe_path(char *buf, size_t size) {
