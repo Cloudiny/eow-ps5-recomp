@@ -358,6 +358,7 @@ def collect_sources(
         PS5_DIR / "eow_platform_ps5.c",
         PS5_DIR / "eow_gamelib_ps5.c",
         PS5_DIR / "eow_movie_ps5.c",
+        PS5_DIR / "eow_ui_stubs_ps5.c",
     ]
     if mode == "vulkan":
         ps5_sources.extend(

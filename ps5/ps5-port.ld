@@ -1,5 +1,7 @@
 /*
- * ps5-switch-recomp-template — PS5 PIE linker script for PPSA99299.
+ * eow-ps5-recomp — PS5 PIE linker script for PPSA99203.
+ * Preserves EoWRecomp ELF registration sections (hle_impls, resets, services)
+ * alongside template sections under --gc-sections.
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -16,6 +18,24 @@ SECTIONS {
         PROVIDE_HIDDEN(__start_port_obs = .);
         KEEP(*(port_obs .port_obs))
         PROVIDE_HIDDEN(__stop_port_obs = .);
+    } : data
+
+    hle_impls : {
+        PROVIDE_HIDDEN(__start_hle_impls = .);
+        KEEP(*(hle_impls))
+        PROVIDE_HIDDEN(__stop_hle_impls = .);
+    } : data
+
+    resets : {
+        PROVIDE_HIDDEN(__start_resets = .);
+        KEEP(*(resets))
+        PROVIDE_HIDDEN(__stop_resets = .);
+    } : data
+
+    services : {
+        PROVIDE_HIDDEN(__start_services = .);
+        KEEP(*(services))
+        PROVIDE_HIDDEN(__stop_services = .);
     } : data
 } INSERT AFTER .data;
 

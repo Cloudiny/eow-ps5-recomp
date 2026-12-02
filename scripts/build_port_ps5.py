@@ -50,6 +50,9 @@ def _resolve_upstream_root() -> Path:
     env_up = env_get("UPSTREAM_SRC")
     if env_up:
         return Path(env_up).expanduser().resolve()
+    vendored = PROJECT_ROOT / "third_party" / "upstream"
+    if (vendored / "runtime").is_dir():
+        return vendored
     return PROJECT_ROOT.parent / UPSTREAM_REPO_NAME
 
 
@@ -1135,22 +1138,129 @@ def build_port(
     return eboot_bin
 
 
+EOW_MODULES: tuple[tuple[str, int], ...] = (
+    ("main", 0x7000000000),
+    ("subsdk0", 0x7008000000),
+    ("subsdk1", 0x700A000000),
+    ("sdk", 0x700C000000),
+)
+
+
+def compile_eow_main_obj(build_dir: Path, mode: str, kit_data: dict[str, Any], staged_headers_dir: Path) -> Path:
+    """Compile staged EoWRecomp runtime/main.c into a PS5 object file without mutating upstream."""
+    clang = TOOLS_DIR / "clang"
+    place = lambda s: s.replace("{kit}", str(KIT_DIR))
+    target_flags = [place(f) for f in kit_data["target_flags"]]
+
+    stage_dir = build_dir / "stage"
+    src_main = UPSTREAM_RUNTIME / "main.c"
+    staged_main = build_runtime_ps5.stage_ps5_branded_source(src_main, "main.c", stage_dir)
+    inc_dir = build_dir / "inc"
+    build_runtime_ps5.generate_eow_generated_headers(inc_dir)
+
+    obj = build_dir / f"eow_main_{mode}.o"
+    obj.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(clang),
+        *target_flags,
+        *build_runtime_ps5.port_c_defines(),
+        "-march=znver2",
+        "-ffp-contract=off",
+        "-O2",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-fno-strict-aliasing",
+        "-Wno-format",
+        "-DEOW_RUNTIME=1",
+        "-DPORT_PS5=1",
+        *(["-DPORT_PS5_VULKAN=1"] if mode == "vulkan" else []),
+        "-isystem",
+        str(staged_headers_dir),
+        f"-I{inc_dir}",
+        f"-I{PS5_DIR}",
+        f"-I{PS5_INCLUDE_DIR}",
+        f"-I{UPSTREAM_RUNTIME}",
+        f"-I{UPSTREAM_RUNTIME / 'nvn'}",
+        "-c",
+        str(staged_main),
+        "-o",
+        str(obj),
+    ]
+    _run_tool(cmd, f"compile staged main.c ({mode})")
+    return obj
+
+
+def build_eow_runtime_link_check(
+    mode: str = "vulkan",
+    out_dir: Path | None = None,
+    jobs: int | None = None,
+    storage_root: str = "/mnt/ext1",
+) -> Path:
+    """Empirically verify that staged EoWRecomp main.c + libeowrt_ps5.a link into a valid signed PS5 FSELF."""
+    t0 = time.monotonic()
+    kit_json_path = KIT_DIR / "kit.json"
+    if not kit_json_path.is_file():
+        raise FileNotFoundError(f"Missing PS5 SDK kit.json: {kit_json_path}")
+    kit_data = json.loads(kit_json_path.read_text(encoding="utf-8"))
+
+    job_count = jobs if jobs is not None else default_jobs()
+    work_root = _writable_work_root(out_dir)
+    build_root = work_root / "build"
+    build_dir = build_root / f"link-check-{mode}"
+    resolved_out = (out_dir if out_dir is not None else build_root / f"link-check-{mode}-out").resolve()
+    build_dir.mkdir(parents=True, exist_ok=True)
+
+    runtime_lib = build_runtime_ps5.build_runtime(
+        mode=mode,
+        jobs=job_count,
+        force=False,
+        build_root=build_root,
+    )
+    staged_headers_dir = build_runtime_ps5.ensure_staged_headers(build_root / "ps5-headers")
+    main_obj = compile_eow_main_obj(build_dir, mode, kit_data, staged_headers_dir)
+
+    eboot_bin = link_and_package(
+        build_dir=build_dir,
+        out_dir=resolved_out,
+        mode=mode,
+        runtime_lib=runtime_lib,
+        obj_paths=[main_obj],
+        kit_data=kit_data,
+        storage_root=storage_root,
+    )
+    eboot_size = eboot_bin.stat().st_size
+    print(
+        f"[ok] Runtime link-check FSELF ({mode}): {eboot_bin} "
+        f"({eboot_size / (1024 * 1024):.2f} MiB) in {time.monotonic() - t0:.1f}s"
+    )
+    return eboot_bin
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=f"Lift, cross-compile, and sign {APP_TITLE} for PS5.")
     parser.add_argument("--game-dir", type=Path, default=None, help=f"External game directory (or {ENV_PREFIX}_GAME_DIR).")
     parser.add_argument("--mode", choices=("headless", "vulkan"), default="headless", help="Runtime backend mode.")
     parser.add_argument("--out-dir", type=Path, default=None, help=f"Output package directory (default: out/{TITLE_ID}).")
     parser.add_argument("--jobs", type=int, default=None, help="Parallel lift/compile jobs.")
-    parser.add_argument("--force-lift", action="store_true", help="Force re-running recomp/gen.py and RomFS scan.")
+    parser.add_argument("--force-lift", action="store_true", help="Force re-running tools/gen.py and RomFS scan.")
     parser.add_argument("--skip-romfs-index", action="store_true", help="Skip RomFS scan and reuse/emit placeholder.")
     parser.add_argument("--pack-romfs", action=argparse.BooleanOptionalAction, default=None, help="Pack merged RomFS + ExeFS.")
     parser.add_argument("--include-dlc", action="store_true", help="Pack optional DLC into aoc-0/romfs.bin.")
     parser.add_argument("--storage", choices=SUPPORTED_STORAGE_ROOTS, default="/data", help="PS5 storage root.")
+    parser.add_argument("--runtime-link-check", action="store_true", help="Link staged main.c + runtime archive into a signed PS5 FSELF (no game files needed).")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.runtime_link_check:
+        build_eow_runtime_link_check(
+            mode=args.mode,
+            out_dir=args.out_dir,
+            jobs=args.jobs,
+            storage_root=args.storage,
+        )
+        return 0
     game_val = args.game_dir or (Path(env_get("GAME_DIR")) if env_get("GAME_DIR") else None)
     if game_val is None:
         raise SystemExit(f"Pass --game-dir <path> or set {ENV_PREFIX}_GAME_DIR environment variable.")
