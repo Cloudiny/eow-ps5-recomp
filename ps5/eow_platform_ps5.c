@@ -413,15 +413,26 @@ static int eow_ps5_fault_hook(uint64_t fault_addr) {
     return 0;
 }
 
+volatile const char *g_eow_ps5_stage = "init";
+
 static void *eow_ps5_watchdog(void *arg) {
     (void)arg;
     plat_thread_name("eow_watchdog");
     uint64_t last = 0;
     int still = 0;
     bool seen_frame = false;
-    int no_unstick = getenv("EOWRECOMP_NO_UNSTICK") != NULL;
+    /* kernel_unstick() zeroes guest condvar words and is strictly opt-in (EOWRECOMP_UNSTICK=1);
+     * firing it during a >2s shader compile corrupts live guest condvars and causes freezes. */
+    int do_unstick = getenv("EOWRECOMP_UNSTICK") != NULL;
     for (;;) {
+        uint64_t t_before = plat_now_ns();
         plat_sleep_ns(100000000ull);
+        uint64_t dt_ms = (plat_now_ns() - t_before) / 1000000ull;
+        if (dt_ms > 2000) {
+            fprintf(stderr, "[eow-ps5] WATCHDOG SLEEP STALL: dt=%llums stage=%s presents=%llu\n",
+                    (unsigned long long)dt_ms, g_eow_ps5_stage ? g_eow_ps5_stage : "?",
+                    (unsigned long long)(renderer_present_count ? renderer_present_count() : 0));
+        }
         if (!renderer_present_count) continue;
         uint64_t cur = renderer_present_count();
         if (cur != last) {
@@ -432,8 +443,12 @@ static void *eow_ps5_watchdog(void *arg) {
         }
         if (!seen_frame) continue;
         still++;
-        if (still == 20 && kernel_dump_threads) kernel_dump_threads();
-        if (!no_unstick && still >= 20 && still % 5 == 0 && kernel_unstick) kernel_unstick();
+        if (still == 150) {
+            fprintf(stderr, "[eow-ps5] STUCK still=%d stage=%s presents=%llu\n",
+                    still, g_eow_ps5_stage ? g_eow_ps5_stage : "?", (unsigned long long)cur);
+            if (kernel_dump_threads) kernel_dump_threads();
+        }
+        if (do_unstick && still >= 150 && still % 50 == 0 && kernel_unstick) kernel_unstick();
     }
     return NULL;
 }

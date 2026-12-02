@@ -306,7 +306,23 @@ def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
         if rel == "nvn/vulkan/device.c":
             patched = (
                 "extern void plat_terminate(void);\n"
+                "extern volatile const char *g_eow_ps5_stage;\n"
                 + patched.replace('#include "../../', '#include "').replace('#include "../', '#include "')
+                .replace(
+                    "bool have = vk_frame_begin(black);",
+                    'g_eow_ps5_stage = "vk_frame_begin";\n    bool have = vk_frame_begin(black);\n    g_eow_ps5_stage = "vk_present_draw";',
+                    1,
+                )
+                .replace(
+                    'vk_frame_end(shot ? getenv("EOWRECOMP_SHOT_PATH") ? getenv("EOWRECOMP_SHOT_PATH") : "build/window.png" : NULL);',
+                    'g_eow_ps5_stage = "vk_frame_end";\n        vk_frame_end(shot ? getenv("EOWRECOMP_SHOT_PATH") ? getenv("EOWRECOMP_SHOT_PATH") : "build/window.png" : NULL);\n        g_eow_ps5_stage = "post_present";',
+                    1,
+                )
+                .replace(
+                    "input_frame(total_frames);",
+                    'input_frame(total_frames);\n    g_eow_ps5_stage = "guest";',
+                    1,
+                )
             )
         if patched != text:
             out = stage_dir / rel
