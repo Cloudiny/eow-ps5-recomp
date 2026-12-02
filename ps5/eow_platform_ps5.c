@@ -314,6 +314,13 @@ void plat_init(void) {
         char save_path[320];
         snprintf(save_path, sizeof(save_path), "%s/saves", root);
         setenv("EOWRECOMP_SAVE_DIR", save_path, 0);
+        char mesa_path[320];
+        snprintf(mesa_path, sizeof(mesa_path), "%s/mesa-cache", root);
+        (void)mkdir(mesa_path, 0777);
+        setenv("MESA_SHADER_CACHE_DIR", mesa_path, 0);
+        /* Cap concurrent RADV LLVM shader/pipeline workers so PS5 FMEM (~700 MiB free)
+         * never thrashes or stalls when entering a new area with 20+ new shaders. */
+        setenv("EOWRECOMP_SHADER_THREADS", "2", 0);
         char log_path[320];
         snprintf(log_path, sizeof(log_path), "%s/logs/eow.log", root);
         if (freopen(log_path, "w", stderr) != NULL) {
