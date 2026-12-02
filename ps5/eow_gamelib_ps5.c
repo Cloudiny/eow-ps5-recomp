@@ -32,6 +32,8 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
         return false;
     }
     g_tables = t;
+    fprintf(stderr, "[eow-ps5] gamelib_load ok: abi=%u id=%s\n",
+            (unsigned)t->abi, t->id ? t->id : "?");
     return true;
 }
 

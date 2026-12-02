@@ -5,6 +5,11 @@
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#include <vulkan/vulkan.h>
+
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
@@ -14,9 +19,9 @@
 
 #include "port_plat_ps5.h"
 
+extern PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName) __attribute__((weak));
 extern uint64_t plat_now_ns(void);
 extern void plat_sleep_ns(uint64_t ns);
-extern int port_display_create_surface(VkInstance instance, VkSurfaceKHR *out_surface, uint32_t *out_w, uint32_t *out_h) __attribute__((weak));
 extern int port_pad_init(void) __attribute__((weak));
 extern int port_pad_poll(void) __attribute__((weak));
 extern int port_pad_slot_open(int slot) __attribute__((weak));
@@ -42,7 +47,13 @@ static struct SDL_Window g_window = {1920, 1080};
 
 bool SDLCALL SDL_Init(Uint32 flags) {
     (void)flags;
-    if (port_pad_init) (void)port_pad_init();
+    fprintf(stderr, "[eow-ps5] SDL_Init(flags=0x%x)\n", (unsigned)flags);
+    fflush(stderr);
+    if (port_pad_init) {
+        int prc = port_pad_init();
+        fprintf(stderr, "[eow-ps5] port_pad_init -> %d\n", prc);
+        fflush(stderr);
+    }
     return true;
 }
 
@@ -64,6 +75,16 @@ SDL_Scancode SDLCALL SDL_GetScancodeFromKey(SDL_Keycode key, SDL_Keymod *modstat
     (void)key;
     if (modstate) *modstate = 0;
     return SDL_SCANCODE_UNKNOWN;
+}
+SDL_Keycode SDLCALL SDL_GetKeyFromScancode(SDL_Scancode scancode, SDL_Keymod modstate, bool key_event) {
+    (void)scancode;
+    (void)modstate;
+    (void)key_event;
+    return 0;
+}
+bool SDLCALL SDL_PushEvent(SDL_Event *event) {
+    (void)event;
+    return true;
 }
 bool SDLCALL SDL_CreateDirectory(const char *path) { (void)path; return true; }
 SDL_Surface * SDLCALL SDL_CreateSurfaceFrom(int width, int height, Uint32 format, void *pixels, int pitch) {
@@ -108,16 +129,101 @@ bool SDLCALL SDL_Vulkan_CreateSurface(
     const struct VkAllocationCallbacks *allocator,
     VkSurfaceKHR *surface) {
     (void)allocator;
-    uint32_t w = 1920, h = 1080;
-    if (port_display_create_surface &&
-        port_display_create_surface(instance, surface, &w, &h) == 0) {
-        if (window) {
-            window->w = (int)w;
-            window->h = (int)h;
-        }
-        return true;
+    if (!instance || !surface || !vk_icdGetInstanceProcAddr) {
+        fprintf(stderr, "[eow-ps5] SDL_Vulkan_CreateSurface: invalid args or missing vk_icdGetInstanceProcAddr\n");
+        return false;
     }
-    return false;
+
+    PFN_vkEnumeratePhysicalDevices enum_gpus =
+        (PFN_vkEnumeratePhysicalDevices)vk_icdGetInstanceProcAddr(instance, "vkEnumeratePhysicalDevices");
+    PFN_vkGetPhysicalDeviceDisplayPropertiesKHR get_displays =
+        (PFN_vkGetPhysicalDeviceDisplayPropertiesKHR)vk_icdGetInstanceProcAddr(instance, "vkGetPhysicalDeviceDisplayPropertiesKHR");
+    PFN_vkGetDisplayModePropertiesKHR get_modes =
+        (PFN_vkGetDisplayModePropertiesKHR)vk_icdGetInstanceProcAddr(instance, "vkGetDisplayModePropertiesKHR");
+    PFN_vkCreateDisplayPlaneSurfaceKHR create_surf =
+        (PFN_vkCreateDisplayPlaneSurfaceKHR)vk_icdGetInstanceProcAddr(instance, "vkCreateDisplayPlaneSurfaceKHR");
+
+    if (!enum_gpus || !get_displays || !get_modes || !create_surf) {
+        fprintf(stderr, "[eow-ps5] SDL_Vulkan_CreateSurface: missing VK_KHR_display entry points\n");
+        return false;
+    }
+
+    uint32_t gpu_count = 0;
+    if (enum_gpus(instance, &gpu_count, NULL) < 0 || gpu_count == 0) {
+        fprintf(stderr, "[eow-ps5] SDL_Vulkan_CreateSurface: no physical devices\n");
+        return false;
+    }
+    VkPhysicalDevice *gpus = (VkPhysicalDevice *)calloc(gpu_count, sizeof(*gpus));
+    if (!gpus) return false;
+    VkResult vr = enum_gpus(instance, &gpu_count, gpus);
+    VkPhysicalDevice gpu = (vr >= 0 && gpu_count > 0) ? gpus[0] : VK_NULL_HANDLE;
+    free(gpus);
+    if (gpu == VK_NULL_HANDLE) return false;
+
+    uint32_t disp_count = 0;
+    if (get_displays(gpu, &disp_count, NULL) < 0 || disp_count == 0) {
+        fprintf(stderr, "[eow-ps5] SDL_Vulkan_CreateSurface: no VK_KHR_display outputs\n");
+        return false;
+    }
+    VkDisplayPropertiesKHR *displays = (VkDisplayPropertiesKHR *)calloc(disp_count, sizeof(*displays));
+    if (!displays) return false;
+    vr = get_displays(gpu, &disp_count, displays);
+    VkDisplayKHR target_display = (vr >= 0 && disp_count > 0) ? displays[0].display : VK_NULL_HANDLE;
+    free(displays);
+    if (target_display == VK_NULL_HANDLE) return false;
+
+    uint32_t mode_count = 0;
+    if (get_modes(gpu, target_display, &mode_count, NULL) < 0 || mode_count == 0) {
+        fprintf(stderr, "[eow-ps5] SDL_Vulkan_CreateSurface: no display modes\n");
+        return false;
+    }
+    VkDisplayModePropertiesKHR *modes = (VkDisplayModePropertiesKHR *)calloc(mode_count, sizeof(*modes));
+    if (!modes) return false;
+    vr = get_modes(gpu, target_display, &mode_count, modes);
+    if (vr < 0 || mode_count == 0) {
+        free(modes);
+        return false;
+    }
+
+    uint32_t pick = 0;
+    for (uint32_t i = 0; i < mode_count; ++i) {
+        const VkDisplayModeParametersKHR *p = &modes[i].parameters;
+        if (p->visibleRegion.width == 1920 && p->visibleRegion.height == 1080) {
+            pick = i;
+            if (p->refreshRate >= 59000 && p->refreshRate <= 61000) break;
+        }
+    }
+
+    const VkDisplayModeParametersKHR *mp = &modes[pick].parameters;
+    VkDisplaySurfaceCreateInfoKHR ci;
+    memset(&ci, 0, sizeof(ci));
+    ci.sType = VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR;
+    ci.displayMode = modes[pick].displayMode;
+    ci.planeIndex = 0;
+    ci.planeStackIndex = 0;
+    ci.transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    ci.globalAlpha = 1.0f;
+    ci.alphaMode = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR;
+    ci.imageExtent = mp->visibleRegion;
+
+    VkSurfaceKHR surf = VK_NULL_HANDLE;
+    vr = create_surf(instance, &ci, NULL, &surf);
+    uint32_t w = mp->visibleRegion.width;
+    uint32_t h = mp->visibleRegion.height;
+    uint32_t hz = mp->refreshRate;
+    free(modes);
+
+    if (vr != VK_SUCCESS || surf == VK_NULL_HANDLE) {
+        fprintf(stderr, "[eow-ps5] SDL_Vulkan_CreateSurface: vkCreateDisplayPlaneSurfaceKHR failed (%d)\n", (int)vr);
+        return false;
+    }
+    *surface = surf;
+    if (window) {
+        window->w = (int)w;
+        window->h = (int)h;
+    }
+    fprintf(stderr, "[eow-ps5] VK_KHR_display surface created (%ux%u @ %u mHz)\n", w, h, hz);
+    return true;
 }
 
 const char *const * SDLCALL SDL_Vulkan_GetInstanceExtensions(Uint32 *count) {
@@ -234,7 +340,26 @@ bool SDLCALL SDL_SetWindowFullscreen(SDL_Window *window, bool fullscreen) {
 }
 
 bool SDLCALL SDL_WaitEventTimeout(SDL_Event *event, Sint32 timeoutMS) {
-    (void)event;
+    static uint32_t exit_poll_div = 0;
+    if ((++exit_poll_div & 15u) == 0u) {
+        const char *root = port_ps5_data_root();
+        if (root && *root) {
+            char flag[320];
+            snprintf(flag, sizeof(flag), "%s/exit.flag", root);
+            FILE *f = fopen(flag, "rb");
+            if (f) {
+                fclose(f);
+                remove(flag);
+                fprintf(stderr, "[eow-ps5] exit.flag detected — exiting cleanly\n");
+                fflush(stderr);
+                if (event) {
+                    memset(event, 0, sizeof(*event));
+                    event->type = SDL_EVENT_QUIT;
+                    return true;
+                }
+            }
+        }
+    }
     if (port_pad_poll) (void)port_pad_poll();
     if (timeoutMS > 0) plat_sleep_ns((uint64_t)timeoutMS * 1000000ull);
     return false;
