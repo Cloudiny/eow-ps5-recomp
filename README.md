@@ -149,8 +149,8 @@ The AppImage bundles the GUI (`PyQt6`), CLI, EoW build/prompt scripts, vendored 
    - `--out <path>`: write the `.AppImage` (and `.sha256`) to a custom path.
 
 Output:
-- `out/PS5EowBuilder-v0.2.0-linux-x64.AppImage`
-- `out/PS5EowBuilder-v0.2.0-linux-x64.AppImage.sha256`
+- `out/PS5EowBuilder-v0.1.0-linux-x64.AppImage`
+- `out/PS5EowBuilder-v0.1.0-linux-x64.AppImage.sha256`
 
 ---
 
@@ -160,7 +160,7 @@ Output:
 
 ```bash
 # From the AppImage
-./out/PS5EowBuilder-v0.2.0-linux-x64.AppImage
+./out/PS5EowBuilder-v0.1.0-linux-x64.AppImage
 
 # Or directly from source
 python3 -m builder.gui
@@ -170,10 +170,10 @@ python3 -m builder.gui
 
 ```bash
 # Check local environment & dependencies
-./out/PS5EowBuilder-v0.2.0-linux-x64.AppImage --check
+./out/PS5EowBuilder-v0.1.0-linux-x64.AppImage --check
 
 # Full build from your decrypted game dump (extracted exefs/ + romfs/ folder or decrypted archive)
-./out/PS5EowBuilder-v0.2.0-linux-x64.AppImage \
+./out/PS5EowBuilder-v0.1.0-linux-x64.AppImage \
     --build \
     --game-dir "/path/to/EchoesOfWisdom" \
     --title-dir "/path/to/Out-PS5" \
@@ -181,14 +181,14 @@ python3 -m builder.gui
     --res 1920x1080
 
 # Pack an all-in-one ShadowMountPlus .ffpkg (verified with fsck_ufs -nf)
-./out/PS5EowBuilder-v0.2.0-linux-x64.AppImage \
+./out/PS5EowBuilder-v0.1.0-linux-x64.AppImage \
     --build-ffpkg \
     --game-dir "/path/to/EchoesOfWisdom" \
     --title-dir "/path/to/Out-PS5" \
     --ffpkg-out "/path/to/PPSA99203.ffpkg"
 
 # Or deploy directly to your PS5 over passive FTP (save-safe: never touches saves/)
-./out/PS5EowBuilder-v0.2.0-linux-x64.AppImage \
+./out/PS5EowBuilder-v0.1.0-linux-x64.AppImage \
     --deploy-ftp <PS5_IP> \
     --title-dir "/path/to/Out-PS5" \
     --storage /mnt/ext1

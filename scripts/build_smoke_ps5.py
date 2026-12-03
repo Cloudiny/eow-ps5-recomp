@@ -338,7 +338,7 @@ def build_smoke() -> Path:
     param.setdefault("kernel", {})["flexibleMemorySize"] = FLEXIBLE_MEMORY_BYTES
     param["localizedParameters"] = {
         "defaultLanguage": "en-US",
-        "en-US": {"titleName": f"{APP_TITLE} [{TITLE_ID}]"},
+        "en-US": {"titleName": APP_TITLE},
         "es-MX": {"titleName": f"{APP_TITLE} PS5 (Prueba Fase 0)"},
     }
     (sce_sys_out / "param.json").write_text(json.dumps(param, indent=2) + "\n", encoding="utf-8")

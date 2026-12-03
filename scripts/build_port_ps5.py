@@ -958,7 +958,7 @@ def link_and_package(
     param["attribute3"] = 0x140040
     param.setdefault("kernel", {})["flexibleMemorySize"] = FLEXIBLE_MEMORY_BYTES
     suffix = " (Headless)" if mode == "headless" else ""
-    display_title = f"{APP_TITLE} [{TITLE_ID}]{suffix}"
+    display_title = f"{APP_TITLE}{suffix}"
     param["localizedParameters"] = {
         "defaultLanguage": "en-US",
         "en-US": {"titleName": display_title},
