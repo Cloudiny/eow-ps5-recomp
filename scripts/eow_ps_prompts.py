@@ -52,58 +52,62 @@ def _load_bold_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
 
 
 def render_ps_button(kind: str, accent: tuple[int, int, int, int], size: int = 48) -> Image.Image:
-    """Render a crisp PlayStation DualSense button icon at 4x supersampling."""
+    """Render a crisp PlayStation DualSense button icon at 4x supersampling.
+
+    Styled after Echoes of Wisdom's native monochrome-white HUD buttons (which the
+    game's UI shader tints into warm parchment/gold) with bold dark-ink PlayStation
+    glyphs so they stay razor-sharp at 48x48 and match the game's art direction.
+    """
+    (void_accent := accent)
     S = size * 4  # 192x192
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
 
-    bg_fill = (24, 28, 38, 242)
-    rim_col = (210, 218, 232, 235)
+    # White solid badge (tinted by the game's UI shader) + dark ink glyph
+    badge_fill = (255, 255, 255, 255)
+    ink = (20, 18, 16, 255)
     cx, cy = S // 2, S // 2
 
     if kind in ("circle", "cross", "triangle", "square"):
-        m = 14
-        d.ellipse((m, m, S - m, S - m), fill=bg_fill, outline=rim_col, width=7)
-        lw = 14
+        m = 10
+        d.ellipse((m, m, S - m, S - m), fill=badge_fill)
+        lw = 18
         if kind == "circle":
-            r = 44
-            d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=accent, width=lw)
+            r = 46
+            d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=ink, width=lw)
         elif kind == "cross":
-            r = 38
-            d.line((cx - r, cy - r, cx + r, cy + r), fill=accent, width=lw)
-            d.line((cx - r, cy + r, cx + r, cy - r), fill=accent, width=lw)
-            # Round line caps
+            r = 40
+            d.line((cx - r, cy - r, cx + r, cy + r), fill=ink, width=lw)
+            d.line((cx - r, cy + r, cx + r, cy - r), fill=ink, width=lw)
             cr = lw // 2
             for px, py in ((cx - r, cy - r), (cx + r, cy + r), (cx - r, cy + r), (cx + r, cy - r)):
-                d.ellipse((px - cr, py - cr, px + cr, py + cr), fill=accent)
+                d.ellipse((px - cr, py - cr, px + cr, py + cr), fill=ink)
         elif kind == "square":
-            r = 38
-            d.rectangle((cx - r, cy - r, cx + r, cy + r), outline=accent, width=lw)
+            r = 40
+            d.rectangle((cx - r, cy - r, cx + r, cy + r), outline=ink, width=lw)
         elif kind == "triangle":
-            r = 46
+            r = 48
             pts = [
                 (cx, cy - r),
                 (cx - int(r * 0.92), cy + int(r * 0.72)),
                 (cx + int(r * 0.92), cy + int(r * 0.72)),
             ]
-            d.polygon(pts, outline=accent, width=lw)
+            d.polygon(pts, outline=ink, width=lw)
     elif kind in ("L1", "R1", "L2", "R2"):
-        mx, my = 12, 34
-        rad = 36 if kind in ("L1", "R1") else 24
-        d.rounded_rectangle((mx, my, S - mx, S - my), radius=rad, fill=bg_fill, outline=rim_col, width=7)
-        font = _load_bold_font(74)
+        mx, my = 8, 28
+        rad = 42 if kind in ("L1", "R1") else 24
+        d.rounded_rectangle((mx, my, S - mx, S - my), radius=rad, fill=badge_fill)
+        font = _load_bold_font(82)
         bbox = d.textbbox((0, 0), kind, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        d.text((cx - tw / 2 - bbox[0], cy - th / 2 - bbox[1]), kind, fill=accent, font=font)
+        d.text((cx - tw / 2 - bbox[0], cy - th / 2 - bbox[1]), kind, fill=ink, font=font)
     elif kind == "options":
-        # Vertical pill with 3 horizontal menu bars (DualSense Options icon)
-        d.rounded_rectangle((46, 18, S - 46, S - 18), radius=48, fill=bg_fill, outline=rim_col, width=7)
-        for dy in (-28, 0, 28):
-            d.rounded_rectangle((70, cy + dy - 6, S - 70, cy + dy + 6), radius=5, fill=accent)
+        d.rounded_rectangle((42, 12, S - 42, S - 12), radius=52, fill=badge_fill)
+        for dy in (-32, 0, 32):
+            d.rounded_rectangle((66, cy + dy - 7, S - 66, cy + dy + 7), radius=6, fill=ink)
     elif kind == "touchpad":
-        # Wide rounded rectangle (DualSense Touchpad icon)
-        d.rounded_rectangle((14, 34, S - 14, S - 34), radius=22, fill=bg_fill, outline=rim_col, width=8)
-        d.rounded_rectangle((36, 56, S - 36, S - 56), radius=10, outline=(140, 155, 180, 180), width=5)
+        d.rounded_rectangle((10, 28, S - 10, S - 28), radius=24, fill=badge_fill)
+        d.rounded_rectangle((32, 50, S - 32, S - 50), radius=10, outline=ink, width=10)
 
     return img.resize((size, size), Image.Resampling.LANCZOS)
 
@@ -278,7 +282,7 @@ def generate_eow_ps_prompts(romfs_dir: Path, out_dir: Path) -> list[Path]:
     encoded: dict[str, bytes] = {}
     for tname, (kind, color) in BUTTON_SPECS.items():
         img = render_ps_button(kind, color, size=48)
-        encoded[tname] = encode_image_bc3_swizzled(img, bh_log2=0)
+        encoded[tname] = encode_image_bc3_swizzled(img, bh_log2=1)
 
     written: list[Path] = []
     for rel in ("region_common/ui/Keep.arc", "region_common/ui/GameMain.arc"):
