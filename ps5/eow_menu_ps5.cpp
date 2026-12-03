@@ -141,19 +141,23 @@ static int out_res_get_idx(void) {
     if (g_out_res_idx >= 0) return g_out_res_idx;
     g_out_res_idx = 0;
     const char *root = getenv("EOWRECOMP_DATA_ROOT");
+    FILE *f = NULL;
     if (root && *root) {
         char path[320];
         snprintf(path, sizeof(path), "%s/ps5_output_res.txt", root);
-        FILE *f = fopen(path, "rb");
-        if (f) {
-            char buf[32] = {0};
-            if (fgets(buf, sizeof(buf), f)) {
-                int v = atoi(buf);
-                if (v == 1440) g_out_res_idx = 1;
-                else if (v == 2160 || v == 4) g_out_res_idx = 2;
-            }
-            fclose(f);
+        f = fopen(path, "rb");
+    }
+    if (!f) {
+        f = fopen("/app0/ps5_output_res.txt", "rb");
+    }
+    if (f) {
+        char buf[32] = {0};
+        if (fgets(buf, sizeof(buf), f)) {
+            int v = atoi(buf);
+            if (v == 1440) g_out_res_idx = 1;
+            else if (v == 2160 || v == 4) g_out_res_idx = 2;
         }
+        fclose(f);
     }
     return g_out_res_idx;
 }
