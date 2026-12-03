@@ -115,12 +115,14 @@ python3 scripts/setup_ps5_sdk.py --download
 
 The AppImage bundles the GUI (`PyQt6`), CLI, EoW build/prompt scripts, vendored `EoWRecomp` runtime, isolated PS5 headers, and `UFS2Tool.dll` — with **zero copyrighted game files or keys** (enforced by `assert_appdir_clean()`).
 
+> **Important (`--bundle-sdk`):** Always pass **`--bundle-sdk`** when building the AppImage so the PS5 Homebrew SDK (`third_party/ps5-sdk`) is embedded inside the AppImage. Without `--bundle-sdk`, the AppImage will require `third_party/ps5-sdk` (or `EOW_PS5_SDK_SRC`) to already exist on the host machine.
+
 ### Option 1: One-Command Reproducible Bootstrap (Recommended)
 
-`scripts/build_reproducible_appimage.sh` verifies/downloads the PS5 SDK, sets up Python dependencies, downloads `appimagetool` if missing, runs `pytest -q`, and builds the AppImage:
+`scripts/build_reproducible_appimage.sh` verifies/downloads the PS5 SDK, sets up Python dependencies, downloads `appimagetool` if missing, runs `pytest -q`, and builds the self-contained AppImage with the PS5 SDK bundled:
 
 ```bash
-./scripts/build_reproducible_appimage.sh
+./scripts/build_reproducible_appimage.sh --bundle-sdk
 ```
 
 ### Option 2: Manual Step-by-Step Build
@@ -136,12 +138,12 @@ The AppImage bundles the GUI (`PyQt6`), CLI, EoW build/prompt scripts, vendored 
    ```bash
    pytest -q
    ```
-3. **Package the AppImage:**
+3. **Package the standalone AppImage with the PS5 SDK bundled:**
    ```bash
-   python3 scripts/make_appimage.py
+   python3 scripts/make_appimage.py --bundle-sdk
    ```
    Optional flags:
-   - `--bundle-sdk`: embed `third_party/ps5-sdk` inside the AppImage for fully offline distribution.
+   - `--bundle-sdk`: **(Recommended)** embed `third_party/ps5-sdk` inside the AppImage so it works completely standalone without an external SDK checkout.
    - `--stage-only`: stage `build/AppDir` without invoking `appimagetool`.
    - `--out <path>`: write the `.AppImage` (and `.sha256`) to a custom path.
 
@@ -169,7 +171,7 @@ python3 -m builder.gui
 # Check local environment & dependencies
 ./out/PS5EowBuilder-v0.2.0-linux-x64.AppImage --check
 
-# Full build from your legal game dump (folder or .xci/.nsp + prod.keys)
+# Full build from your decrypted game dump (extracted exefs/ + romfs/ folder or decrypted archive)
 ./out/PS5EowBuilder-v0.2.0-linux-x64.AppImage \
     --build \
     --game-dir "/path/to/EchoesOfWisdom" \
