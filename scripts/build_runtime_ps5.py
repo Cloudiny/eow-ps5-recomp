@@ -270,7 +270,7 @@ def generate_eow_generated_headers(inc_dir: Path) -> str:
 
 def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
     """Apply clean staged PS5 patches without mutating upstream."""
-    if rel in ("dispatch.c", "hle/vi.c", "ipc.c", "kernel.c", "main.c", "nvn/vulkan/device.c", "nvn/vulkan/shaders.c"):
+    if rel in ("dispatch.c", "hle/vi.c", "ipc.c", "kernel.c", "main.c", "nvn/vulkan/device.c", "nvn/vulkan/shaders.c", "services/fs.c"):
         text = src.read_text(encoding="utf-8")
         patched = text.replace(
             "#elif defined(__linux__)", "#elif defined(__linux__) || defined(PORT_PS5)"
@@ -278,6 +278,11 @@ def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
             "#if defined(_WIN32) || defined(__linux__)",
             "#if defined(_WIN32) || defined(__linux__) || defined(PORT_PS5)",
         )
+        if rel == "services/fs.c":
+            patched = patched.replace(
+                "#ifdef _WIN32  // no d_type",
+                "#if defined(_WIN32) || defined(PORT_PS5)  // PS5 exFAT may return DT_UNKNOWN",
+            )
         if rel == "hle/vi.c":
             patched = patched.replace(
                 "pthread_mutex_lock(&g_klock);",
@@ -419,9 +424,19 @@ def collect_sources(
         PS5_DIR / "eow_platform_ps5.c",
         PS5_DIR / "eow_gamelib_ps5.c",
         PS5_DIR / "eow_movie_ps5.c",
-        PS5_DIR / "eow_ui_stubs_ps5.c",
     ]
     if mode == "vulkan":
+        imgui_root = UPSTREAM_ROOT / "third_party" / "imgui"
+        for im_rel in (
+            "imgui.cpp",
+            "imgui_draw.cpp",
+            "imgui_widgets.cpp",
+            "imgui_tables.cpp",
+            "backends/imgui_impl_vulkan.cpp",
+        ):
+            im_src = imgui_root / im_rel
+            if im_src.is_file():
+                sources.append((im_src, f"imgui/{im_rel}"))
         ps5_sources.extend(
             [
                 PS5_DIR / "port_vk_dispatch.c",
@@ -430,8 +445,11 @@ def collect_sources(
                 PS5_DIR / "eow_sdl_ps5.c",
                 PS5_DIR / "eow_shaderc_ps5.c",
                 PS5_DIR / "eow_shader_pack_ps5.c",
+                PS5_DIR / "eow_menu_ps5.cpp",
             ]
         )
+    else:
+        ps5_sources.append(PS5_DIR / "eow_ui_stubs_ps5.c")
 
     for src in ps5_sources:
         if not src.is_file():

@@ -1,0 +1,582 @@
+/*
+ * eow-ps5-recomp — Custom PS5-Only "Echoes of Wisdom" In-Game Menu & L3+R3 FPS Telemetry HUD.
+ * Replaces pc-only ui/menu.mm on PS5 with zero edits to upstream EoWRecomp:
+ *   - Styled after The Legend of Zelda: Echoes of Wisdom (Tri-Rod Royal HUD):
+ *     Deep Royal Indigo (#0b1222), Echoes Cyan (#32c5ff), Tri-Rod Gold (#f2ca52 / #ffe68c),
+ *     and Parchment Ivory (#f7f2e4) with procedural floating Tri-triangle motifs.
+ *   - Touchpad + Options (or L3 + Options) toggles the PS5-only Settings Menu.
+ *   - L3 + R3 cycles the custom Tri-Rod FPS Telemetry HUD (Off -> Compact Pill -> Full PS5 Card).
+ *   - Auto-saves eowrecomp.ini on every change and on Circle close.
+ *   - Zero PC-only options (no window size, fullscreen, keyboard bindings, or file pickers).
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#include <atomic>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <SDL3/SDL.h>
+
+#include "imgui.h"
+#include "backends/imgui_impl_vulkan.h"
+
+extern "C" {
+#include "nvn/vulkan/vk.h"
+#include "port_plat_ps5.h"
+#include "settings.h"
+
+extern uint64_t plat_now_ns(void);
+extern void plat_terminate(void);
+extern uint32_t port_pad_buttons(int slot) __attribute__((weak));
+extern int16_t port_pad_axis(int slot, int axis) __attribute__((weak));
+extern uint64_t renderer_present_count(void) __attribute__((weak));
+extern int32_t sceSystemServiceParamGetInt(int32_t paramId, int32_t *value) __attribute__((weak));
+}
+
+/* ---- Echoes of Wisdom (Tri-Rod Royal) Palette ---- */
+static const ImU32 COL_NIGHT_BG      = IM_COL32(10, 16, 32, 236);
+static const ImU32 COL_PANEL_BG      = IM_COL32(15, 24, 46, 244);
+static const ImU32 COL_ROW_IDLE      = IM_COL32(20, 32, 60, 210);
+static const ImU32 COL_ROW_ACTIVE    = IM_COL32(28, 72, 118, 238);
+static const ImU32 COL_ECHO_CYAN     = IM_COL32(50, 197, 255, 255);
+static const ImU32 COL_ECHO_CYAN_DIM = IM_COL32(50, 197, 255, 90);
+static const ImU32 COL_TRI_GOLD      = IM_COL32(242, 202, 82, 255);
+static const ImU32 COL_TRI_GOLD_GLOW = IM_COL32(255, 232, 144, 255);
+static const ImU32 COL_TRI_GOLD_DIM  = IM_COL32(180, 148, 62, 165);
+static const ImU32 COL_WATERMARK     = IM_COL32(242, 202, 82, 22);
+static const ImU32 COL_IVORY         = IM_COL32(247, 242, 228, 255);
+static const ImU32 COL_MUTED         = IM_COL32(162, 180, 212, 255);
+static const ImU32 COL_GOOD_GREEN    = IM_COL32(82, 224, 156, 255);
+static const ImU32 COL_WARN_AMBER    = IM_COL32(246, 178, 74, 255);
+
+enum {
+    EOW_MENU_BTN_L3       = 0x00000002u,
+    EOW_MENU_BTN_R3       = 0x00000004u,
+    EOW_MENU_BTN_OPTIONS  = 0x00000008u,
+    EOW_MENU_BTN_TOUCHPAD = 0x00100000u
+};
+
+/* ---- State ---- */
+static std::atomic<int> g_menu_open{0};
+static std::atomic<int> g_hud_mode{0}; /* 0=off, 1=compact pill, 2=full PS5 card */
+static int g_sel = 0;
+static int g_nav_cooldown = 0;
+static bool g_imgui_ready = false;
+static bool g_imgui_failed = false;
+static ImGuiContext *g_imgui_ctx = nullptr;
+static ImFont *g_font_body = nullptr;
+static ImFont *g_font_title = nullptr;
+
+/* Smooth FPS tracking */
+static uint64_t g_fps_last_ns = 0;
+static uint64_t g_fps_last_pres = 0;
+static float g_fps_cur = 60.0f;
+static float g_frame_ms = 16.67f;
+
+/* ---- PS5 System Language Detection (ES / EN) ---- */
+static int g_is_es = -1;
+static bool is_es(void) {
+    if (g_is_es >= 0) return g_is_es != 0;
+    int32_t sys_lang = 1;
+    if (sceSystemServiceParamGetInt && sceSystemServiceParamGetInt(1, &sys_lang) == 0) {
+        g_is_es = (sys_lang == 4 || sys_lang == 20) ? 1 : 0;
+        return g_is_es != 0;
+    }
+    g_is_es = 1;
+    return true;
+}
+
+static const char *tr(const char *es, const char *en) {
+    return is_es() ? es : en;
+}
+
+/* ---- Procedural Tri-Rod Triangle Emblem ---- */
+static void draw_tri_emblem(ImDrawList *dl, ImVec2 c, float r, ImU32 col_gold, ImU32 col_cyan) {
+    /* Central glowing Tri triangle */
+    ImVec2 p0(c.x, c.y - r);
+    ImVec2 p1(c.x - r * 0.866f, c.y + r * 0.5f);
+    ImVec2 p2(c.x + r * 0.866f, c.y + r * 0.5f);
+    dl->AddTriangle(p0, p1, p2, col_gold, 2.2f);
+    /* Inner echo glow */
+    float r2 = r * 0.48f;
+    ImVec2 q0(c.x, c.y + r2);
+    ImVec2 q1(c.x - r2 * 0.866f, c.y - r2 * 0.5f);
+    ImVec2 q2(c.x + r2 * 0.866f, c.y - r2 * 0.5f);
+    dl->AddTriangleFilled(q0, q1, q2, col_cyan);
+    /* Orbiting Echo sparks */
+    dl->AddCircleFilled(ImVec2(c.x - r * 1.15f, c.y - r * 0.35f), r * 0.14f, col_cyan);
+    dl->AddCircleFilled(ImVec2(c.x + r * 1.15f, c.y - r * 0.35f), r * 0.14f, col_cyan);
+    dl->AddCircleFilled(ImVec2(c.x, c.y + r * 1.05f), r * 0.14f, col_gold);
+}
+
+/* ---- PS5-Only Menu Items ---- */
+enum {
+    ITEM_RES = 0,
+    ITEM_UPSCALER,
+    ITEM_AA,
+    ITEM_FPS_CAP,
+    ITEM_HUD,
+    ITEM_VOLUME,
+    ITEM_REVERB,
+    ITEM_PROMPTS,
+    ITEM_DPAD_MOVE,
+    ITEM_LANGUAGE,
+    ITEM_EXIT_PS5,
+    ITEM_COUNT
+};
+
+static const int k_res_modes[] = {RES_MATCH, RES_DYNAMIC, RES_Q75, RES_Q50};
+static int res_to_idx(int m) {
+    for (int i = 0; i < 4; i++) if (k_res_modes[i] == m) return i;
+    return 0;
+}
+
+static const int k_fps_caps[] = {60, 30, 0};
+static int fps_to_idx(int c) {
+    for (int i = 0; i < 3; i++) if (k_fps_caps[i] == c) return i;
+    return 0;
+}
+
+static void adjust_item(int item, int dir) {
+    bool changed = false;
+    switch (item) {
+    case ITEM_RES: {
+        int idx = (res_to_idx(g_settings.res_mode) + dir + 4) % 4;
+        g_settings.res_mode = k_res_modes[idx];
+        changed = true;
+        break;
+    }
+    case ITEM_UPSCALER:
+        g_settings.upscaler = (g_settings.upscaler == UPSCALE_FSR1) ? UPSCALE_BILINEAR : UPSCALE_FSR1;
+        changed = true;
+        break;
+    case ITEM_AA:
+        g_settings.antialias = (g_settings.antialias == AA_SMAA) ? AA_OFF : AA_SMAA;
+        changed = true;
+        break;
+    case ITEM_FPS_CAP: {
+        int idx = (fps_to_idx(g_settings.fps_limit) + dir + 3) % 3;
+        g_settings.fps_limit = k_fps_caps[idx];
+        changed = true;
+        break;
+    }
+    case ITEM_HUD: {
+        int m = (g_hud_mode.load() + dir + 3) % 3;
+        g_hud_mode.store(m);
+        g_settings.show_fps = (m > 0);
+        changed = true;
+        break;
+    }
+    case ITEM_VOLUME: {
+        int pct = (int)lroundf(g_settings.volume * 100.0f) + dir * 10;
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        g_settings.volume = (float)pct / 100.0f;
+        changed = true;
+        break;
+    }
+    case ITEM_REVERB:
+        g_settings.reverb = !g_settings.reverb;
+        changed = true;
+        break;
+    case ITEM_PROMPTS:
+        g_settings.prompts = (g_settings.prompts == PROMPTS_NINTENDO) ? PROMPTS_PLAYSTATION : PROMPTS_NINTENDO;
+        changed = true;
+        break;
+    case ITEM_DPAD_MOVE:
+        g_settings.dpad_move = !g_settings.dpad_move;
+        changed = true;
+        break;
+    case ITEM_LANGUAGE: {
+        int lang = (g_settings.language + dir + N_LANGUAGES) % N_LANGUAGES;
+        g_settings.language = lang;
+        changed = true;
+        break;
+    }
+    case ITEM_EXIT_PS5:
+        if (dir == 0) {
+            settings_save();
+            plat_terminate();
+        }
+        break;
+    default:
+        break;
+    }
+    if (changed) settings_save();
+}
+
+static void item_text(int item, const char **label, char *val, size_t vsz) {
+    switch (item) {
+    case ITEM_RES:
+        *label = tr("Resolución Interna", "Internal Resolution");
+        switch (g_settings.res_mode) {
+        case RES_DYNAMIC: snprintf(val, vsz, "%s", tr("Dinámica (60 FPS)", "Dynamic (60 FPS)")); break;
+        case RES_Q75:     snprintf(val, vsz, "75%% (810p)"); break;
+        case RES_Q50:     snprintf(val, vsz, "50%% (540p)"); break;
+        default:          snprintf(val, vsz, "%s", tr("1080p Nativo", "1080p Native")); break;
+        }
+        break;
+    case ITEM_UPSCALER:
+        *label = tr("Escalador de Imagen", "Image Upscaler");
+        snprintf(val, vsz, "%s", g_settings.upscaler == UPSCALE_FSR1 ? "AMD FSR 1" : tr("Bilineal", "Bilinear"));
+        break;
+    case ITEM_AA:
+        *label = tr("Antialiasing", "Anti-Aliasing");
+        snprintf(val, vsz, "%s", g_settings.antialias == AA_SMAA ? "SMAA" : tr("Desactivado", "Off"));
+        break;
+    case ITEM_FPS_CAP:
+        *label = tr("Límite de FPS", "Frame Rate Limit");
+        if (g_settings.fps_limit == 30) snprintf(val, vsz, "30 FPS");
+        else if (g_settings.fps_limit == 0) snprintf(val, vsz, "%s", tr("Sin límite", "Unlimited"));
+        else snprintf(val, vsz, "60 FPS");
+        break;
+    case ITEM_HUD:
+        *label = tr("HUD de Rendimiento (L3+R3)", "Performance HUD (L3+R3)");
+        switch (g_hud_mode.load()) {
+        case 1:  snprintf(val, vsz, "%s", tr("Compacto", "Compact Pill")); break;
+        case 2:  snprintf(val, vsz, "%s", tr("Tarjeta PS5", "Full PS5 Card")); break;
+        default: snprintf(val, vsz, "%s", tr("Desactivado", "Off")); break;
+        }
+        break;
+    case ITEM_VOLUME:
+        *label = tr("Volumen Maestro", "Master Volume");
+        snprintf(val, vsz, "%d%%", (int)lroundf(g_settings.volume * 100.0f));
+        break;
+    case ITEM_REVERB:
+        *label = tr("Reverberación de Audio", "Room Reverb");
+        snprintf(val, vsz, "%s", g_settings.reverb ? tr("Activada", "On") : tr("Desactivada", "Off"));
+        break;
+    case ITEM_PROMPTS:
+        *label = tr("Iconos de Botones", "Button Prompts");
+        snprintf(val, vsz, "%s", g_settings.prompts == PROMPTS_NINTENDO ? "Nintendo" : "PlayStation (DualSense)");
+        break;
+    case ITEM_DPAD_MOVE:
+        *label = tr("Cruceta (D-Pad) como Stick", "D-Pad as Left Stick");
+        snprintf(val, vsz, "%s", g_settings.dpad_move ? tr("Activado", "On") : tr("Desactivado", "Off"));
+        break;
+    case ITEM_LANGUAGE:
+        *label = tr("Idioma (requiere reinicio)", "Language (requires restart)");
+        snprintf(val, vsz, "%s", g_language_names[g_settings.language % N_LANGUAGES]);
+        break;
+    case ITEM_EXIT_PS5:
+        *label = tr("Salir al Menú Principal de PS5", "Exit to PS5 Home Screen");
+        snprintf(val, vsz, "%s", tr("Pulsa X", "Press X"));
+        break;
+    default:
+        *label = "";
+        val[0] = '\0';
+        break;
+    }
+}
+
+/* ---- ImGui Vulkan Lazy Initialization ---- */
+static bool ensure_imgui_init(void) {
+    if (g_imgui_ready) return true;
+    if (g_imgui_failed) return false;
+    if (!g_vk.dev || !g_vk.phys || !g_vk.inst || !g_vk.queue) return false;
+
+    IMGUI_CHECKVERSION();
+    g_imgui_ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(g_imgui_ctx);
+    ImGuiIO &io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+
+    /* Load crisp DejaVuSans.ttf bundled in /app0/ (supports Spanish accents). */
+    static const ImWchar ranges[] = {0x0020, 0x00FF, 0};
+    ImFontConfig cfg;
+    cfg.OversampleH = 2;
+    cfg.OversampleV = 2;
+    FILE *tf = fopen("/app0/DejaVuSans.ttf", "rb");
+    if (tf) {
+        fclose(tf);
+        g_font_body = io.Fonts->AddFontFromFileTTF("/app0/DejaVuSans.ttf", 24.0f, &cfg, ranges);
+        g_font_title = io.Fonts->AddFontFromFileTTF("/app0/DejaVuSans.ttf", 32.0f, &cfg, ranges);
+    }
+    if (!g_font_body) g_font_body = io.Fonts->AddFontDefault();
+    if (!g_font_title) g_font_title = g_font_body;
+
+    ImGui_ImplVulkan_InitInfo ii = {};
+    ii.ApiVersion = VK_API_VERSION_1_3;
+    ii.Instance = g_vk.inst;
+    ii.PhysicalDevice = g_vk.phys;
+    ii.Device = g_vk.dev;
+    ii.QueueFamily = g_vk.qfam;
+    ii.Queue = g_vk.queue;
+    ii.DescriptorPoolSize = 32;
+    ii.MinImageCount = 2;
+    ii.ImageCount = (g_vk.sc_count > 3 ? g_vk.sc_count : 3) + 1;
+    ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    ii.PipelineCache = g_vk.pcache;
+    ii.UseDynamicRendering = true;
+    ii.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
+    ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+    ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &g_vk.sc_format;
+
+    if (!ImGui_ImplVulkan_Init(&ii)) {
+        g_imgui_failed = true;
+        return false;
+    }
+    g_imgui_ready = true;
+    return true;
+}
+
+static void update_fps_stats(void) {
+    uint64_t now = plat_now_ns();
+    uint64_t pres = renderer_present_count ? renderer_present_count() : 0;
+    if (g_fps_last_ns == 0) {
+        g_fps_last_ns = now;
+        g_fps_last_pres = pres;
+        return;
+    }
+    uint64_t dt_ns = now - g_fps_last_ns;
+    if (dt_ns >= 250000000ull) {
+        double dt_s = (double)dt_ns / 1e9;
+        uint64_t df = pres >= g_fps_last_pres ? (pres - g_fps_last_pres) : 0;
+        float inst = dt_s > 0.01 ? (float)((double)df / dt_s) : 0.0f;
+        g_fps_cur = g_fps_cur * 0.4f + inst * 0.6f;
+        g_frame_ms = g_fps_cur > 0.5f ? (1000.0f / g_fps_cur) : 0.0f;
+        g_fps_last_ns = now;
+        g_fps_last_pres = pres;
+    }
+}
+
+static void draw_hud_overlay(ImDrawList *dl, float W) {
+    int mode = g_hud_mode.load();
+    if (mode <= 0) return;
+
+    ImU32 fps_col = g_fps_cur >= 55.0f ? COL_GOOD_GREEN
+                  : g_fps_cur >= 28.0f ? COL_TRI_GOLD
+                  : COL_WARN_AMBER;
+
+    if (mode == 1) {
+        /* Compact Echoes Tri-Rod FPS Pill (top-right) */
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%.1f FPS  |  %.1f ms", g_fps_cur, g_frame_ms);
+        ImVec2 tsz = g_font_body->CalcTextSizeA(20.0f, FLT_MAX, 0.0f, buf);
+        float pw = tsz.x + 56.0f, ph = 36.0f;
+        ImVec2 p0(W - pw - 24.0f, 20.0f);
+        ImVec2 p1(p0.x + pw, p0.y + ph);
+        dl->AddRectFilled(p0, p1, COL_NIGHT_BG, 18.0f);
+        dl->AddRect(p0, p1, COL_TRI_GOLD_DIM, 18.0f, 0, 1.5f);
+        draw_tri_emblem(dl, ImVec2(p0.x + 22.0f, p0.y + ph * 0.5f), 8.5f, COL_TRI_GOLD, COL_ECHO_CYAN);
+        dl->AddText(g_font_body, 20.0f, ImVec2(p0.x + 40.0f, p0.y + 8.0f), fps_col, buf);
+        return;
+    }
+
+    /* Full PS5 Telemetry Card */
+    float cw = 320.0f, ch = 128.0f;
+    ImVec2 p0(W - cw - 24.0f, 20.0f);
+    ImVec2 p1(p0.x + cw, p0.y + ch);
+    dl->AddRectFilled(p0, p1, COL_NIGHT_BG, 12.0f);
+    dl->AddRect(p0, p1, COL_TRI_GOLD, 12.0f, 0, 1.8f);
+    draw_tri_emblem(dl, ImVec2(p0.x + 26.0f, p0.y + 26.0f), 11.0f, COL_TRI_GOLD, COL_ECHO_CYAN);
+    dl->AddText(g_font_body, 20.0f, ImVec2(p0.x + 48.0f, p0.y + 15.0f), COL_TRI_GOLD_GLOW, "ECHOES OF WISDOM  PS5");
+
+    char l1[96], l2[96], l3[96];
+    snprintf(l1, sizeof(l1), "FPS: %.1f   (%.2f ms)", g_fps_cur, g_frame_ms);
+    snprintf(l2, sizeof(l2), "GPU: RADV NAVI21  1080p");
+    snprintf(l3, sizeof(l3), "%s: %s",
+             tr("Escalador", "Upscaler"),
+             g_settings.upscaler == UPSCALE_FSR1 ? "AMD FSR 1" : tr("Bilineal", "Bilinear"));
+    dl->AddText(g_font_body, 20.0f, ImVec2(p0.x + 18.0f, p0.y + 48.0f), fps_col, l1);
+    dl->AddText(g_font_body, 18.0f, ImVec2(p0.x + 18.0f, p0.y + 74.0f), COL_IVORY, l2);
+    dl->AddText(g_font_body, 18.0f, ImVec2(p0.x + 18.0f, p0.y + 98.0f), COL_MUTED, l3);
+}
+
+static void draw_ps5_menu(ImDrawList *dl, float W, float H) {
+    /* Dim backdrop */
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(4, 8, 18, 175));
+
+    float mw = 860.0f;
+    float mh = 760.0f;
+    ImVec2 m0((W - mw) * 0.5f, (H - mh) * 0.5f);
+    ImVec2 m1(m0.x + mw, m0.y + mh);
+
+    /* Main Royal Indigo panel + double gold/cyan border */
+    dl->AddRectFilled(m0, m1, COL_PANEL_BG, 16.0f);
+    dl->AddRect(m0, m1, COL_TRI_GOLD, 16.0f, 0, 2.5f);
+    dl->AddRect(ImVec2(m0.x + 6, m0.y + 6), ImVec2(m1.x - 6, m1.y - 6), COL_ECHO_CYAN_DIM, 12.0f, 0, 1.2f);
+
+    /* Subtle Tri-Rod watermark in background */
+    draw_tri_emblem(dl, ImVec2(m1.x - 110.0f, m0.y + 115.0f), 64.0f, COL_WATERMARK, IM_COL32(50, 197, 255, 16));
+
+    /* Header */
+    draw_tri_emblem(dl, ImVec2(m0.x + 54.0f, m0.y + 54.0f), 20.0f, COL_TRI_GOLD_GLOW, COL_ECHO_CYAN);
+    dl->AddText(g_font_title, 30.0f, ImVec2(m0.x + 92.0f, m0.y + 30.0f), COL_TRI_GOLD_GLOW,
+                tr("ECHOES OF WISDOM — AJUSTES PS5", "ECHOES OF WISDOM — PS5 SETTINGS"));
+    dl->AddText(g_font_body, 18.0f, ImVec2(m0.x + 92.0f, m0.y + 66.0f), COL_ECHO_CYAN,
+                tr("Port Nativo PlayStation 5  •  RADV NAVI21  •  100% Offline",
+                   "PlayStation 5 Native Port  •  RADV NAVI21  •  100% Offline"));
+
+    /* Gold divider */
+    dl->AddLine(ImVec2(m0.x + 28.0f, m0.y + 102.0f), ImVec2(m1.x - 28.0f, m0.y + 102.0f), COL_TRI_GOLD_DIM, 1.5f);
+
+    /* Rows */
+    float y = m0.y + 118.0f;
+    float row_h = 50.0f;
+    float row_gap = 5.0f;
+    for (int i = 0; i < ITEM_COUNT; i++) {
+        bool active = (i == g_sel);
+        ImVec2 r0(m0.x + 28.0f, y);
+        ImVec2 r1(m1.x - 28.0f, y + row_h);
+        dl->AddRectFilled(r0, r1, active ? COL_ROW_ACTIVE : COL_ROW_IDLE, 8.0f);
+        if (active) {
+            dl->AddRect(r0, r1, COL_TRI_GOLD_GLOW, 8.0f, 0, 2.0f);
+            dl->AddRectFilled(ImVec2(r0.x + 4, r0.y + 8), ImVec2(r0.x + 10, r1.y - 8), COL_ECHO_CYAN, 3.0f);
+        }
+
+        const char *lbl = "";
+        char val[96] = {0};
+        item_text(i, &lbl, val, sizeof(val));
+
+        ImU32 lbl_col = (i == ITEM_EXIT_PS5) ? COL_WARN_AMBER : (active ? COL_IVORY : COL_MUTED);
+        ImU32 val_col = active ? COL_TRI_GOLD_GLOW : COL_ECHO_CYAN;
+
+        dl->AddText(g_font_body, 22.0f, ImVec2(r0.x + 24.0f, r0.y + 13.0f), lbl_col, lbl);
+        ImVec2 vsz = g_font_body->CalcTextSizeA(22.0f, FLT_MAX, 0.0f, val);
+        dl->AddText(g_font_body, 22.0f, ImVec2(r1.x - vsz.x - 24.0f, r0.y + 13.0f), val_col, val);
+
+        y += row_h + row_gap;
+    }
+
+    /* Footer controls hint */
+    dl->AddLine(ImVec2(m0.x + 28.0f, m1.y - 46.0f), ImVec2(m1.x - 28.0f, m1.y - 46.0f), COL_TRI_GOLD_DIM, 1.0f);
+    dl->AddText(g_font_body, 18.0f, ImVec2(m0.x + 36.0f, m1.y - 34.0f), COL_MUTED,
+                tr("D-Pad: Navegar   |   Izq/Der o X: Cambiar   |   O: Guardar y Cerrar   |   Touchpad+Options: Menú",
+                   "D-Pad: Navigate   |   Left/Right or X: Change   |   O: Save & Close   |   Touchpad+Options: Menu"));
+}
+
+/* ---- C Hooks called by EoWRecomp runtime ---- */
+extern "C" {
+
+void launcher_run(const char *root) {
+    (void)root;
+    port_ps5_klog("[eow-ps5] launcher_run: game files not yet staged; exiting cleanly\n");
+}
+
+bool menu_input_captured(void) {
+    return g_menu_open.load() != 0;
+}
+
+void menu_apply_window_requests(void *sdl_window) {
+    (void)sdl_window;
+}
+
+void menu_test_open(void) {
+    g_menu_open.store(1);
+}
+
+bool menu_handle_event(const SDL_Event *e) {
+    static bool prev_menu_combo = false;
+    static bool prev_hud_combo = false;
+
+    if (port_pad_buttons) {
+        uint32_t raw = port_pad_buttons(0);
+        bool menu_combo = ((raw & EOW_MENU_BTN_TOUCHPAD) && (raw & EOW_MENU_BTN_OPTIONS));
+        bool hud_combo  = ((raw & EOW_MENU_BTN_L3) && (raw & EOW_MENU_BTN_R3));
+        if (menu_combo && !prev_menu_combo) {
+            int was = g_menu_open.load();
+            g_menu_open.store(was ? 0 : 1);
+            if (was) settings_save();
+        }
+        if (hud_combo && !prev_hud_combo) {
+            int m = (g_hud_mode.load() + 1) % 3;
+            g_hud_mode.store(m);
+            g_settings.show_fps = (m > 0);
+            settings_save();
+        }
+        prev_menu_combo = menu_combo;
+        prev_hud_combo = hud_combo;
+    }
+
+    if (!g_menu_open.load()) return false;
+    if (!e) return true;
+
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        switch (e->gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_DPAD_UP:
+            g_sel = (g_sel - 1 + ITEM_COUNT) % ITEM_COUNT;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+            g_sel = (g_sel + 1) % ITEM_COUNT;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+            adjust_item(g_sel, -1);
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+            adjust_item(g_sel, +1);
+            break;
+        case SDL_GAMEPAD_BUTTON_SOUTH: /* Cross (X) */
+            adjust_item(g_sel, (g_sel == ITEM_EXIT_PS5) ? 0 : +1);
+            break;
+        case SDL_GAMEPAD_BUTTON_EAST:  /* Circle (O) */
+        case SDL_GAMEPAD_BUTTON_START: /* Options */
+            settings_save();
+            g_menu_open.store(0);
+            break;
+        default:
+            break;
+        }
+        return true;
+    }
+    if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+        if (g_nav_cooldown > 0) {
+            g_nav_cooldown--;
+            return true;
+        }
+        if (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
+            if (e->gaxis.value < -18000) { g_sel = (g_sel - 1 + ITEM_COUNT) % ITEM_COUNT; g_nav_cooldown = 8; }
+            else if (e->gaxis.value > 18000) { g_sel = (g_sel + 1) % ITEM_COUNT; g_nav_cooldown = 8; }
+        } else if (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) {
+            if (e->gaxis.value < -18000) { adjust_item(g_sel, -1); g_nav_cooldown = 10; }
+            else if (e->gaxis.value > 18000) { adjust_item(g_sel, +1); g_nav_cooldown = 10; }
+        }
+        return true;
+    }
+    return e->type == SDL_EVENT_GAMEPAD_BUTTON_UP;
+}
+
+void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
+    update_fps_stats();
+    bool show_menu = g_menu_open.load() != 0;
+    bool show_hud = g_hud_mode.load() > 0;
+    if (!show_menu && !show_hud) return;
+    if (!cmd || target_w == 0 || target_h == 0) return;
+    if (!ensure_imgui_init()) return;
+
+    ImGui::SetCurrentContext(g_imgui_ctx);
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2((float)target_w, (float)target_h);
+    io.DeltaTime = 1.0f / 60.0f;
+
+    ImGui_ImplVulkan_NewFrame();
+    ImGui::NewFrame();
+
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    if (show_hud) draw_hud_overlay(dl, (float)target_w);
+    if (show_menu) draw_ps5_menu(dl, (float)target_w, (float)target_h);
+
+    ImGui::Render();
+    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)cmd);
+}
+
+int menu_keyboard_run(const char *initial, int max_len, char *out, int cap) {
+    const char *src = (initial && *initial) ? initial : "Zelda";
+    if (out && cap > 0) {
+        int limit = (max_len > 0 && max_len < cap) ? max_len : (cap - 1);
+        snprintf(out, (size_t)limit + 1, "%s", src);
+    }
+    return 1;
+}
+
+bool touch_handle_event(const SDL_Event *e) { (void)e; return false; }
+uint64_t touch_buttons(void) { return 0; }
+void touch_stick(int32_t *lx, int32_t *ly) { if (lx) *lx = 0; if (ly) *ly = 0; }
+void vk_imgui_prerotation(int quarter) { (void)quarter; }
+
+} /* extern "C" */

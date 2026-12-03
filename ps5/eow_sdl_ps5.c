@@ -19,6 +19,9 @@
 
 #include "port_plat_ps5.h"
 
+typedef struct PortAudioOutStream PortAudioOutStream;
+typedef void (*PortAudioPullFn)(void *userdata, void *stream_handle, int additional_bytes, int total_bytes);
+
 extern PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName) __attribute__((weak));
 extern uint64_t plat_now_ns(void);
 extern void plat_sleep_ns(uint64_t ns);
@@ -28,9 +31,29 @@ extern int port_pad_slot_open(int slot) __attribute__((weak));
 extern int port_pad_slot_connected(int slot) __attribute__((weak));
 extern uint32_t port_pad_buttons(int slot) __attribute__((weak));
 extern int16_t port_pad_axis(int slot, int axis) __attribute__((weak));
-extern int port_audio_open(int sample_rate, int channels) __attribute__((weak));
-extern int port_audio_write(const void *pcm, int bytes) __attribute__((weak));
-extern void port_audio_close(void) __attribute__((weak));
+extern PortAudioOutStream *port_audio_open(int channels, int freq, PortAudioPullFn pull_cb, void *userdata, void *stream_handle) __attribute__((weak));
+extern int port_audio_push_f32(PortAudioOutStream *s, const void *buf, int len_bytes) __attribute__((weak));
+extern int port_audio_queued_bytes(PortAudioOutStream *s) __attribute__((weak));
+extern void port_audio_set_running(PortAudioOutStream *s, int running) __attribute__((weak));
+extern void port_audio_close(PortAudioOutStream *s) __attribute__((weak));
+
+enum {
+    EOW_PS5_BTN_CREATE   = 0x00000001u,
+    EOW_PS5_BTN_L3       = 0x00000002u,
+    EOW_PS5_BTN_R3       = 0x00000004u,
+    EOW_PS5_BTN_OPTIONS  = 0x00000008u,
+    EOW_PS5_BTN_UP       = 0x00000010u,
+    EOW_PS5_BTN_RIGHT    = 0x00000020u,
+    EOW_PS5_BTN_DOWN     = 0x00000040u,
+    EOW_PS5_BTN_LEFT     = 0x00000080u,
+    EOW_PS5_BTN_L1       = 0x00000400u,
+    EOW_PS5_BTN_R1       = 0x00000800u,
+    EOW_PS5_BTN_TRIANGLE = 0x00001000u,
+    EOW_PS5_BTN_CIRCLE   = 0x00002000u,
+    EOW_PS5_BTN_CROSS    = 0x00004000u,
+    EOW_PS5_BTN_SQUARE   = 0x00008000u,
+    EOW_PS5_BTN_TOUCHPAD = 0x00100000u
+};
 
 struct SDL_Window {
     int w;
@@ -41,8 +64,110 @@ struct SDL_AudioStream {
     SDL_AudioSpec spec;
     float gain;
     int paused;
+    PortAudioOutStream *hw;
     uint64_t queued_until_ns;
 };
+
+/* ---- Lightweight SDL3 event ring queue for DualSense + QUIT ---- */
+#define EOW_EVQ_CAP 128
+static SDL_Event g_evq[EOW_EVQ_CAP];
+static int g_evq_r = 0, g_evq_w = 0;
+
+static void eow_evq_push(const SDL_Event *ev) {
+    int next = (g_evq_w + 1) % EOW_EVQ_CAP;
+    if (next == g_evq_r) return;
+    g_evq[g_evq_w] = *ev;
+    g_evq_w = next;
+}
+
+static bool eow_evq_pop(SDL_Event *ev) {
+    if (g_evq_r == g_evq_w) return false;
+    if (ev) *ev = g_evq[g_evq_r];
+    g_evq_r = (g_evq_r + 1) % EOW_EVQ_CAP;
+    return true;
+}
+
+static bool eow_ps5_btn_pressed(uint32_t b, SDL_GamepadButton button) {
+    switch (button) {
+    case SDL_GAMEPAD_BUTTON_SOUTH:          return (b & EOW_PS5_BTN_CROSS) != 0u;
+    case SDL_GAMEPAD_BUTTON_EAST:           return (b & EOW_PS5_BTN_CIRCLE) != 0u;
+    case SDL_GAMEPAD_BUTTON_WEST:           return (b & EOW_PS5_BTN_SQUARE) != 0u;
+    case SDL_GAMEPAD_BUTTON_NORTH:          return (b & EOW_PS5_BTN_TRIANGLE) != 0u;
+    case SDL_GAMEPAD_BUTTON_BACK:           return (b & (EOW_PS5_BTN_CREATE | EOW_PS5_BTN_TOUCHPAD)) != 0u;
+    case SDL_GAMEPAD_BUTTON_START:          return (b & EOW_PS5_BTN_OPTIONS) != 0u;
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK:     return (b & EOW_PS5_BTN_L3) != 0u;
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK:    return (b & EOW_PS5_BTN_R3) != 0u;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:  return (b & EOW_PS5_BTN_L1) != 0u;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return (b & EOW_PS5_BTN_R1) != 0u;
+    case SDL_GAMEPAD_BUTTON_DPAD_UP:        return (b & EOW_PS5_BTN_UP) != 0u;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:      return (b & EOW_PS5_BTN_DOWN) != 0u;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:      return (b & EOW_PS5_BTN_LEFT) != 0u;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:     return (b & EOW_PS5_BTN_RIGHT) != 0u;
+    case SDL_GAMEPAD_BUTTON_TOUCHPAD:       return (b & EOW_PS5_BTN_TOUCHPAD) != 0u;
+    default:                                return false;
+    }
+}
+
+static void eow_poll_dualsense_events(void) {
+    static int announced = 0;
+    static uint32_t prev_sdl_mask = 0;
+    static int16_t prev_axes[6] = {0, 0, 0, 0, 0, 0};
+
+    if (port_pad_poll) (void)port_pad_poll();
+
+    if (!announced) {
+        announced = 1;
+        SDL_Event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SDL_EVENT_GAMEPAD_ADDED;
+        ev.gdevice.type = SDL_EVENT_GAMEPAD_ADDED;
+        ev.gdevice.which = 1;
+        eow_evq_push(&ev);
+    }
+
+    if (port_pad_buttons) {
+        uint32_t raw = port_pad_buttons(0);
+        uint32_t cur_mask = 0;
+        for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && b < 32; b++) {
+            if (eow_ps5_btn_pressed(raw, (SDL_GamepadButton)b)) cur_mask |= (1u << (unsigned)b);
+        }
+        uint32_t diff = cur_mask ^ prev_sdl_mask;
+        if (diff) {
+            for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && b < 32; b++) {
+                if (!(diff & (1u << (unsigned)b))) continue;
+                bool down = (cur_mask & (1u << (unsigned)b)) != 0u;
+                SDL_Event ev;
+                memset(&ev, 0, sizeof(ev));
+                ev.type = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+                ev.gbutton.type = ev.type;
+                ev.gbutton.which = 1;
+                ev.gbutton.button = (Uint8)b;
+                ev.gbutton.down = down;
+                eow_evq_push(&ev);
+            }
+            prev_sdl_mask = cur_mask;
+        }
+    }
+
+    if (port_pad_axis) {
+        for (int a = 0; a < 6; a++) {
+            int16_t v = port_pad_axis(0, a);
+            int32_t d = (int32_t)v - (int32_t)prev_axes[a];
+            if (d < 0) d = -d;
+            if (d > 64 || (v == 0 && prev_axes[a] != 0)) {
+                prev_axes[a] = v;
+                SDL_Event ev;
+                memset(&ev, 0, sizeof(ev));
+                ev.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+                ev.gaxis.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+                ev.gaxis.which = 1;
+                ev.gaxis.axis = (Uint8)a;
+                ev.gaxis.value = v;
+                eow_evq_push(&ev);
+            }
+        }
+    }
+}
 
 static struct SDL_Window g_window = {1920, 1080};
 
@@ -84,7 +209,7 @@ SDL_Keycode SDLCALL SDL_GetKeyFromScancode(SDL_Scancode scancode, SDL_Keymod mod
     return 0;
 }
 bool SDLCALL SDL_PushEvent(SDL_Event *event) {
-    (void)event;
+    if (event) eow_evq_push(event);
     return true;
 }
 bool SDLCALL SDL_CreateDirectory(const char *path) { (void)path; return true; }
@@ -237,16 +362,16 @@ const char *const * SDLCALL SDL_Vulkan_GetInstanceExtensions(Uint32 *count) {
 }
 
 bool SDLCALL SDL_PollEvent(SDL_Event *event) {
-    (void)event;
-    if (port_pad_poll) (void)port_pad_poll();
-    return false;
+    if (eow_evq_pop(event)) return true;
+    eow_poll_dualsense_events();
+    return eow_evq_pop(event);
 }
 
 void SDLCALL SDL_PumpEvents(void) {
-    if (port_pad_poll) (void)port_pad_poll();
+    eow_poll_dualsense_events();
 }
 
-/* ---- Audio stream shim ---- */
+/* ---- Audio stream shim (wired to ps5/port_audio_ps5.c -> libSceAudioOut) ---- */
 
 SDL_AudioStream * SDLCALL SDL_OpenAudioDeviceStream(
     SDL_AudioDeviceID devid,
@@ -266,7 +391,9 @@ SDL_AudioStream * SDLCALL SDL_OpenAudioDeviceStream(
     }
     st->gain = 1.0f;
     st->paused = 1;
-    if (port_audio_open) (void)port_audio_open(st->spec.freq, st->spec.channels);
+    if (port_audio_open) {
+        st->hw = port_audio_open(st->spec.channels, st->spec.freq, NULL, NULL, st);
+    }
     return st;
 }
 
@@ -304,6 +431,11 @@ static uint64_t audio_bytes_per_sec(const SDL_AudioStream *stream) {
 
 int SDLCALL SDL_GetAudioStreamQueued(SDL_AudioStream *stream) {
     if (!stream) return 0;
+    if (stream->hw && port_audio_queued_bytes) {
+        int f32_bytes = port_audio_queued_bytes(stream->hw);
+        if (stream->spec.format == SDL_AUDIO_F32) return f32_bytes;
+        return f32_bytes / 2; /* S16 is half the byte size of F32 */
+    }
     uint64_t now = plat_now_ns();
     if (now >= stream->queued_until_ns) return 0;
     uint64_t rem_ns = stream->queued_until_ns - now;
@@ -319,25 +451,58 @@ bool SDLCALL SDL_PutAudioStreamData(SDL_AudioStream *stream, const void *buf, in
     uint64_t bps = audio_bytes_per_sec(stream);
     uint64_t dur_ns = (uint64_t)(((__uint128_t)(uint64_t)len * 1000000000ull) / bps);
     stream->queued_until_ns = base + dur_ns;
-    if (port_audio_write) (void)port_audio_write(buf, len);
+
+    if (stream->hw && port_audio_push_f32) {
+        if (stream->spec.format == SDL_AUDIO_F32) {
+            if (stream->gain >= 0.999f && stream->gain <= 1.001f) {
+                (void)port_audio_push_f32(stream->hw, buf, len);
+            } else {
+                int nsamp = len / 4;
+                float tmp[1024];
+                const float *src = (const float *)buf;
+                while (nsamp > 0) {
+                    int n = nsamp > 1024 ? 1024 : nsamp;
+                    for (int i = 0; i < n; i++) tmp[i] = src[i] * stream->gain;
+                    (void)port_audio_push_f32(stream->hw, tmp, n * 4);
+                    src += n;
+                    nsamp -= n;
+                }
+            }
+        } else {
+            /* SDL_AUDIO_S16 -> F32 */
+            int nsamp = len / 2;
+            float tmp[1024];
+            const int16_t *src = (const int16_t *)buf;
+            float scale = stream->gain * (1.0f / 32768.0f);
+            while (nsamp > 0) {
+                int n = nsamp > 1024 ? 1024 : nsamp;
+                for (int i = 0; i < n; i++) tmp[i] = (float)src[i] * scale;
+                (void)port_audio_push_f32(stream->hw, tmp, n * 4);
+                src += n;
+                nsamp -= n;
+            }
+        }
+    }
     return true;
 }
 
 bool SDLCALL SDL_ResumeAudioStreamDevice(SDL_AudioStream *stream) {
     if (!stream) return false;
     stream->paused = 0;
+    if (stream->hw && port_audio_set_running) port_audio_set_running(stream->hw, 1);
     return true;
 }
 
 bool SDLCALL SDL_PauseAudioStreamDevice(SDL_AudioStream *stream) {
     if (!stream) return false;
     stream->paused = 1;
+    if (stream->hw && port_audio_set_running) port_audio_set_running(stream->hw, 0);
     return true;
 }
 
 void SDLCALL SDL_DestroyAudioStream(SDL_AudioStream *stream) {
     if (!stream) return;
-    if (port_audio_close) port_audio_close();
+    if (stream->hw && port_audio_close) port_audio_close(stream->hw);
     free(stream);
 }
 
@@ -378,9 +543,12 @@ bool SDLCALL SDL_WaitEventTimeout(SDL_Event *event, Sint32 timeoutMS) {
             }
         }
     }
-    if (port_pad_poll) (void)port_pad_poll();
+    if (eow_evq_pop(event)) return true;
+    eow_poll_dualsense_events();
+    if (eow_evq_pop(event)) return true;
     if (timeoutMS > 0) plat_sleep_ns((uint64_t)timeoutMS * 1000000ull);
-    return false;
+    eow_poll_dualsense_events();
+    return eow_evq_pop(event);
 }
 
 /* ---- DualSense gamepad shim (wired to ps5/port_input_ps5.c) ---- */
@@ -437,9 +605,8 @@ SDL_GamepadType SDLCALL SDL_GetGamepadType(SDL_Gamepad *gamepad) {
 
 bool SDLCALL SDL_GetGamepadButton(SDL_Gamepad *gamepad, SDL_GamepadButton button) {
     if (!gamepad || !port_pad_buttons) return false;
-    uint32_t mask = port_pad_buttons(gamepad->slot);
-    if ((int)button < 0 || (int)button >= 32) return false;
-    return (mask & (1u << (unsigned)button)) != 0;
+    uint32_t raw = port_pad_buttons(gamepad->slot);
+    return eow_ps5_btn_pressed(raw, button);
 }
 
 Sint16 SDLCALL SDL_GetGamepadAxis(SDL_Gamepad *gamepad, SDL_GamepadAxis axis) {
