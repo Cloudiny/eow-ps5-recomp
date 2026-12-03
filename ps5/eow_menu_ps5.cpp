@@ -424,7 +424,7 @@ static void update_fps_stats(void) {
     }
 }
 
-static void draw_hud_overlay(ImDrawList *dl, float W, float H) {
+static void draw_hud_overlay(ImDrawList *dl, float W, float H, uint32_t phys_w, uint32_t phys_h) {
     (void)W;
     int mode = g_hud_mode.load();
     if (mode <= 0) return;
@@ -436,7 +436,7 @@ static void draw_hud_overlay(ImDrawList *dl, float W, float H) {
     if (mode == 1) {
         /* Compact Echoes Tri-Rod FPS Pill (bottom-left, clear of hearts & buttons) */
         char buf[64];
-        snprintf(buf, sizeof(buf), "%.1f FPS  |  %.1f ms", g_fps_cur, g_frame_ms);
+        snprintf(buf, sizeof(buf), "%.1f FPS  |  %.1f ms  |  %up", g_fps_cur, g_frame_ms, (unsigned)phys_h);
         ImVec2 tsz = g_font_body->CalcTextSizeA(20.0f, FLT_MAX, 0.0f, buf);
         float pw = tsz.x + 56.0f, ph = 36.0f;
         ImVec2 p0(24.0f, H - ph - 20.0f);
@@ -449,7 +449,7 @@ static void draw_hud_overlay(ImDrawList *dl, float W, float H) {
     }
 
     /* Full PS5 Telemetry Card (bottom-left, clear of hearts & buttons) */
-    float cw = 320.0f, ch = 128.0f;
+    float cw = 340.0f, ch = 128.0f;
     ImVec2 p0(24.0f, H - ch - 20.0f);
     ImVec2 p1(p0.x + cw, p0.y + ch);
     dl->AddRectFilled(p0, p1, COL_NIGHT_BG, 12.0f);
@@ -459,7 +459,7 @@ static void draw_hud_overlay(ImDrawList *dl, float W, float H) {
 
     char l1[96], l2[96], l3[96];
     snprintf(l1, sizeof(l1), "FPS: %.1f   (%.2f ms)", g_fps_cur, g_frame_ms);
-    snprintf(l2, sizeof(l2), "GPU: RADV NAVI21  1080p");
+    snprintf(l2, sizeof(l2), "GPU: RADV NAVI21  %ux%u", (unsigned)phys_w, (unsigned)phys_h);
     snprintf(l3, sizeof(l3), "%s: %s",
              tr("Escalador", "Upscaler"),
              g_settings.upscaler == UPSCALE_FSR1 ? "AMD FSR 1" : tr("Bilineal", "Bilinear"));
@@ -668,7 +668,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     ImGui::NewFrame();
 
     ImDrawList *dl = ImGui::GetForegroundDrawList();
-    if (show_hud) draw_hud_overlay(dl, logical_w, logical_h);
+    if (show_hud) draw_hud_overlay(dl, logical_w, logical_h, target_w, target_h);
     if (show_menu) draw_ps5_menu(dl, logical_w, logical_h);
 
     ImGui::Render();
