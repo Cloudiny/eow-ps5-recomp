@@ -1601,8 +1601,17 @@ def build_eow_port(
         storage_root=storage_root,
     )
     bundle_system_font(resolved_out)
-    if mode == "vulkan" and not skip_shader_prewarm and base_romfs is not None and base_romfs.is_dir():
-        prewarm_eow_shaders(base_romfs, build_dir, work_root, resolved_out, job_count)
+    if mode == "vulkan" and base_romfs is not None and base_romfs.is_dir():
+        ps_keep = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "Keep.arc"
+        ps_main = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "GameMain.arc"
+        if not (ps_keep.is_file() and ps_main.is_file()):
+            try:
+                import eow_ps_prompts
+                eow_ps_prompts.generate_eow_ps_prompts(base_romfs, resolved_out)
+            except Exception as exc:
+                print(f"[warn] DualSense button prompt overlay skipped: {exc}", file=sys.stderr)
+        if not skip_shader_prewarm:
+            prewarm_eow_shaders(base_romfs, build_dir, work_root, resolved_out, job_count)
 
     eboot_size = eboot_bin.stat().st_size
     print(
