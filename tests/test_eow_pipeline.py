@@ -148,9 +148,9 @@ def test_artwork_dual_cover_and_logo_builds_clean_icon(tmp_path: Path) -> None:
     assert set(out.keys()) == {"icon0.png", "pic0.png", "pic1.png"}
     icon = Image.open(out["icon0.png"])
     assert icon.size == (512, 512)
-    # Corner pixel of icon0 should come from the royal indigo gradient, not the red cover.
+    # Top corner of icon0 should come from the red cover art (cover + logo overlay).
     r, g, b, _ = icon.getpixel((4, 4))
-    assert b > r and r < 40
+    assert r > 150 and r > b
 
 
 def test_cli_supports_build_ffpkg_and_eow_defaults() -> None:
