@@ -523,6 +523,10 @@ def _build_full_upload_plan(
     if romfs_idx.is_file():
         plan.append((romfs_idx, _assert_writable_remote(f"{data_root}/romfs-index.bin")))
 
+    res_txt = title_dir / "ps5_output_res.txt"
+    if res_txt.is_file():
+        plan.append((res_txt, _assert_writable_remote(f"{data_root}/ps5_output_res.txt")))
+
     aoc_idx = title_dir / "aoc-0" / "aoc-index.bin"
     if aoc_idx.is_file():
         plan.append((aoc_idx, _assert_writable_remote(f"{data_root}/aoc-0/aoc-index.bin")))

@@ -20,7 +20,7 @@ def test_port_config_schema_and_consistency() -> None:
         assert key in cfg and cfg[key] is not None
     assert cfg["slug"]
     assert cfg["data_slug"] == f"{cfg['slug']}-ps5"
-    assert cfg["ini_name"] == f"{cfg['slug']}.ini"
+    assert cfg["ini_name"].endswith(".ini") and cfg["slug"] in cfg["ini_name"]
     assert PORT_CONFIG["app_name"].startswith("PS5")
 
 

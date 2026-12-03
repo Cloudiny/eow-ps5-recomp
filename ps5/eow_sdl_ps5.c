@@ -325,22 +325,26 @@ bool SDLCALL SDL_Vulkan_CreateSurface(
         return false;
     }
 
-    /* Read user-selected PS5 output resolution from <data_root>/ps5_output_res.txt (1080 / 1440 / 2160). */
+    /* Read user-selected PS5 output resolution from <data_root>/ps5_output_res.txt (or /app0 fallback). */
     uint32_t want_w = 1920, want_h = 1080;
     const char *root = getenv("EOWRECOMP_DATA_ROOT");
+    FILE *rf = NULL;
     if (root && *root) {
         char res_path[320];
         snprintf(res_path, sizeof(res_path), "%s/ps5_output_res.txt", root);
-        FILE *rf = fopen(res_path, "rb");
-        if (rf) {
-            char rbuf[32] = {0};
-            if (fgets(rbuf, sizeof(rbuf), rf)) {
-                int v = atoi(rbuf);
-                if (v == 1440) { want_w = 2560; want_h = 1440; }
-                else if (v == 2160 || v == 4) { want_w = 3840; want_h = 2160; }
-            }
-            fclose(rf);
+        rf = fopen(res_path, "rb");
+    }
+    if (!rf) {
+        rf = fopen("/app0/ps5_output_res.txt", "rb");
+    }
+    if (rf) {
+        char rbuf[32] = {0};
+        if (fgets(rbuf, sizeof(rbuf), rf)) {
+            int v = atoi(rbuf);
+            if (v == 1440) { want_w = 2560; want_h = 1440; }
+            else if (v == 2160 || v == 4) { want_w = 3840; want_h = 2160; }
         }
+        fclose(rf);
     }
 
     uint32_t pick = 0;

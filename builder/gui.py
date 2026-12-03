@@ -23,6 +23,7 @@ from builder import (
 )
 from builder.artwork import ArtworkOptions, generate_port_artwork
 from builder.bc7_dds import generate_ps5_home_dds
+from builder.ffpkg import build_ffpkg
 from builder.cli import (
     _run_logged,
     collect_readiness,
@@ -102,6 +103,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "btn_check": "Check Environment",
         "btn_build": "Build PS5 Bundle",
         "btn_prompts": "Generate PS Prompts",
+        "btn_ffpkg": "Pack .ffpkg (ShadowMount+)",
         "btn_deploy": "Deploy to PS5 (FTP)",
         "grp_log": "Live Build && Deployment Log",
         "need_game": "Select a valid game dump folder or supported container/archive file first.",
@@ -170,6 +172,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "btn_check": "Verificar Entorno",
         "btn_build": "Compilar Paquete PS5",
         "btn_prompts": "Generar Prompts PS",
+        "btn_ffpkg": "Empaquetar .ffpkg (ShadowMount+)",
         "btn_deploy": "Desplegar en PS5 (FTP)",
         "grp_log": "Registro de Compilación y Despliegue en Vivo",
         "need_game": "Selecciona primero una carpeta del juego o un archivo compatible (.nup/.nx/.xci/.nsp/.zip/.7z).",
@@ -764,20 +767,23 @@ class PS5PortBuilderWindow(QMainWindow):
         self.btn_build = QPushButton()
         self.btn_build.setObjectName("primaryBtn")
         self.btn_prompts = QPushButton()
+        self.btn_ffpkg = QPushButton()
         self.btn_deploy = QPushButton()
         self.btn_deploy.setObjectName("primaryBtn")
 
         self.btn_check.setIcon(_make_ps_button_icon("square"))
         self.btn_build.setIcon(_make_ps_button_icon("triangle"))
         self.btn_prompts.setIcon(_make_ps_button_icon("circle"))
+        self.btn_ffpkg.setIcon(_make_ps_button_icon("square"))
         self.btn_deploy.setIcon(_make_ps_button_icon("cross"))
 
         self.btn_check.clicked.connect(self._run_check)
         self.btn_build.clicked.connect(self._run_build)
         self.btn_prompts.clicked.connect(self._run_prompts)
+        self.btn_ffpkg.clicked.connect(self._run_ffpkg)
         self.btn_deploy.clicked.connect(self._run_deploy)
 
-        for btn in (self.btn_check, self.btn_build, self.btn_prompts, self.btn_deploy):
+        for btn in (self.btn_check, self.btn_build, self.btn_prompts, self.btn_ffpkg, self.btn_deploy):
             btn.setIconSize(QSize(20, 20))
             btn_row.addWidget(btn)
         outer_lay.addLayout(btn_row)
@@ -859,6 +865,7 @@ class PS5PortBuilderWindow(QMainWindow):
         self.btn_check.setText(t["btn_check"])
         self.btn_build.setText(t["btn_build"])
         self.btn_prompts.setText(t["btn_prompts"])
+        self.btn_ffpkg.setText(t["btn_ffpkg"])
         self.btn_deploy.setText(t["btn_deploy"])
         self.grp_log.setTitle(t["grp_log"])
 
@@ -866,7 +873,7 @@ class PS5PortBuilderWindow(QMainWindow):
         self.txt_log.appendPlainText(text)
 
     def _set_busy(self, busy: bool) -> None:
-        for btn in (self.btn_check, self.btn_build, self.btn_prompts, self.btn_artwork, self.btn_deploy):
+        for btn in (self.btn_check, self.btn_build, self.btn_prompts, self.btn_ffpkg, self.btn_artwork, self.btn_deploy):
             btn.setEnabled(not busy)
         if hasattr(self, "tabs"):
             self.tabs.setEnabled(not busy)
@@ -1093,9 +1100,12 @@ class PS5PortBuilderWindow(QMainWindow):
             if custom:
                 env[f"{ENV_PREFIX}_WORK_ROOT"] = str(work_cwd)
                 env["PORT_WORK_ROOT"] = str(work_cwd)
+            prompts_script = PROJECT_ROOT / "scripts" / "eow_ps_prompts.py"
+            if not prompts_script.is_file():
+                prompts_script = PROJECT_ROOT / "scripts" / "ps_prompts.py"
             cmd = [
                 sys.executable,
-                str(PROJECT_ROOT / "scripts" / "ps_prompts.py"),
+                str(prompts_script),
                 "--romfs-dir",
                 str(effective),
                 "--out-dir",
@@ -1105,6 +1115,42 @@ class PS5PortBuilderWindow(QMainWindow):
             ]
             _run_logged(cmd, cwd=work_cwd, env=env, log_cb=log)
             return str(out_dir)
+
+        self._start_worker(_task)
+
+    def _run_ffpkg(self) -> None:
+        t = UI_STRINGS[self._lang]
+        game_text = self.txt_game_dir.text().strip()
+        if not game_text or not Path(game_text).expanduser().exists():
+            self._append_log(f"[ERR] {t['need_game']}")
+            return
+        game_source = Path(game_text).expanduser()
+        title_dir = Path(self.txt_title_dir.text().strip() or str(default_title_dir()))
+        custom = title_dir.resolve() != default_title_dir().resolve()
+        work_cwd = (title_dir / ".work") if custom else writable_work_root()
+        work_cwd.mkdir(parents=True, exist_ok=True)
+        keys_path = self._current_keys_path()
+        layout = str(self.cmb_prompts_layout.currentData() or "western")
+        prompts_dir, shaders_dir = self._resolve_aux_dirs(title_dir, layout)
+
+        def _task(log: Callable[[str], None]) -> str:
+            effective = game_source
+            if effective.is_file() or not (effective / "exefs").is_dir():
+                effective = resolve_game_source(
+                    effective,
+                    work_dir=(work_cwd / "extracted-dumps") if custom else (title_dir.parent / "extracted-dumps"),
+                    upstream_root=resolve_upstream_root(),
+                    keys_path=keys_path,
+                    log_cb=log,
+                )
+            out_ffpkg = build_ffpkg(
+                title_dir,
+                game_dir=effective,
+                shader_cache_dir=shaders_dir,
+                prompts_dir=prompts_dir,
+                progress_cb=log,
+            )
+            return str(out_ffpkg)
 
         self._start_worker(_task)
 

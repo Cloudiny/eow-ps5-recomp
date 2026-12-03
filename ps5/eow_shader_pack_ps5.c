@@ -46,6 +46,10 @@ static void pack_init_once(void) {
     char path[384];
     snprintf(path, sizeof(path), "%s/shader-cache/shader-cache.pack", port_ps5_data_root());
     int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        snprintf(path, sizeof(path), "/app0/shader-cache/shader-cache.pack");
+        fd = open(path, O_RDONLY);
+    }
     if (fd < 0) return;
 
     struct stat st;

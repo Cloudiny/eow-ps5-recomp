@@ -10,9 +10,14 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
-from builder import ENV_PREFIX, INI_NAME, PROJECT_ROOT, TITLE_ID
+from builder import ENV_PREFIX, INI_NAME, PORT_SLUG, PROJECT_ROOT, TITLE_ID
 
 DEFAULT_UFS2TOOL_DLL = PROJECT_ROOT / "tools" / "ufs2tool" / "UFS2Tool.dll"
+SYSTEM_FONT_CANDIDATES: tuple[Path, ...] = (
+    Path("/usr/share/fonts/TTF/DejaVuSans.ttf"),
+    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+    Path("/usr/share/fonts/dejavu/DejaVuSans.ttf"),
+)
 
 
 def resolve_ufs2tool_dll() -> Path:
@@ -51,6 +56,7 @@ def build_ffpkg(
     romfs_bin: Path | None = None,
     romfs_index: Path | None = None,
     shader_cache_dir: Path | None = None,
+    prompts_dir: Path | None = None,
     out_ffpkg: Path | None = None,
     ufs2tool_dll: Path | None = None,
     dotnet: str = "dotnet",
@@ -110,6 +116,19 @@ def build_ffpkg(
             if sp.is_file():
                 _link_or_copy(sp, stage_dir / "sce_sys" / sname)
 
+        font_src = title_dir / "DejaVuSans.ttf"
+        if not font_src.is_file():
+            for cand in SYSTEM_FONT_CANDIDATES:
+                if cand.is_file():
+                    font_src = cand
+                    break
+        if font_src.is_file():
+            _link_or_copy(font_src, stage_dir / "DejaVuSans.ttf")
+
+        res_txt = title_dir / "ps5_output_res.txt"
+        if res_txt.is_file():
+            _link_or_copy(res_txt, stage_dir / "ps5_output_res.txt")
+
         ini_src = title_dir / INI_NAME
         if ini_src.is_file():
             # Strip any dev xlate = listen://... line so the .ffpkg boots 100% offline.
@@ -151,14 +170,27 @@ def build_ffpkg(
                 _link_or_copy(idx_cand, stage_dir / "romfs-index.bin")
                 break
 
+        pack: Path | None = None
         if shader_cache_dir is not None:
             sc = Path(shader_cache_dir)
-            pack = sc if sc.is_file() else (sc / "shader-cache.pack")
-            if not pack.is_file():
-                pack = title_dir / "shader-cache" / "shader-cache.pack"
-            if pack.is_file():
-                _link_or_copy(pack, stage_dir / "shader-cache" / "shader-cache.pack")
-                log(f"[ffpkg] Bundled offline shader pack: {pack.name} ({pack.stat().st_size / (1024**2):.1f} MiB)")
+            cand = sc if sc.is_file() else (sc / "shader-cache.pack")
+            if cand.is_file():
+                pack = cand
+        if pack is None and (title_dir / "shader-cache" / "shader-cache.pack").is_file():
+            pack = title_dir / "shader-cache" / "shader-cache.pack"
+        if pack is not None:
+            _link_or_copy(pack, stage_dir / "shader-cache" / "shader-cache.pack")
+            log(f"[ffpkg] Bundled offline shader pack: {pack.name} ({pack.stat().st_size / (1024**2):.1f} MiB)")
+
+        resolved_prompts = (
+            Path(prompts_dir)
+            if prompts_dir is not None
+            else (title_dir / "romfs-patches-ps")
+        )
+        if resolved_prompts.is_dir():
+            n_ps = _link_or_copy_tree(resolved_prompts, stage_dir / "romfs-patches-ps")
+            if n_ps > 0:
+                log(f"[ffpkg] Bundled PlayStation DualSense prompts romfs-patches-ps/ ({n_ps} files)")
 
         mods_src = title_dir / "mods"
         if (mods_src / "manifest.tsv").is_file():
