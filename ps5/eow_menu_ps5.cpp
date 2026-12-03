@@ -118,7 +118,8 @@ static void draw_tri_emblem(ImDrawList *dl, ImVec2 c, float r, ImU32 col_gold, I
 
 /* ---- PS5-Only Menu Items ---- */
 enum {
-    ITEM_RES = 0,
+    ITEM_OUT_RES = 0,
+    ITEM_RES,
     ITEM_UPSCALER,
     ITEM_AA,
     ITEM_FPS_CAP,
@@ -133,9 +134,46 @@ enum {
     ITEM_COUNT
 };
 
-static const int k_res_modes[] = {RES_MATCH, RES_DYNAMIC, RES_Q75, RES_Q50};
+static const int k_out_res_vals[] = {1080, 1440, 2160};
+static int g_out_res_idx = -1;
+
+static int out_res_get_idx(void) {
+    if (g_out_res_idx >= 0) return g_out_res_idx;
+    g_out_res_idx = 0;
+    const char *root = getenv("EOWRECOMP_DATA_ROOT");
+    if (root && *root) {
+        char path[320];
+        snprintf(path, sizeof(path), "%s/ps5_output_res.txt", root);
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            char buf[32] = {0};
+            if (fgets(buf, sizeof(buf), f)) {
+                int v = atoi(buf);
+                if (v == 1440) g_out_res_idx = 1;
+                else if (v == 2160 || v == 4) g_out_res_idx = 2;
+            }
+            fclose(f);
+        }
+    }
+    return g_out_res_idx;
+}
+
+static void out_res_save(int idx) {
+    g_out_res_idx = idx;
+    const char *root = getenv("EOWRECOMP_DATA_ROOT");
+    if (!root || !*root) return;
+    char path[320];
+    snprintf(path, sizeof(path), "%s/ps5_output_res.txt", root);
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        fprintf(f, "%d\n", k_out_res_vals[idx % 3]);
+        fclose(f);
+    }
+}
+
+static const int k_res_modes[] = {RES_MATCH, RES_DYNAMIC, RES_Q75, RES_Q50, 2};
 static int res_to_idx(int m) {
-    for (int i = 0; i < 4; i++) if (k_res_modes[i] == m) return i;
+    for (int i = 0; i < 5; i++) if (k_res_modes[i] == m) return i;
     return 0;
 }
 
@@ -148,8 +186,13 @@ static int fps_to_idx(int c) {
 static void adjust_item(int item, int dir) {
     bool changed = false;
     switch (item) {
+    case ITEM_OUT_RES: {
+        int idx = (out_res_get_idx() + dir + 3) % 3;
+        out_res_save(idx);
+        break;
+    }
     case ITEM_RES: {
-        int idx = (res_to_idx(g_settings.res_mode) + dir + 4) % 4;
+        int idx = (res_to_idx(g_settings.res_mode) + dir + 5) % 5;
         g_settings.res_mode = k_res_modes[idx];
         changed = true;
         break;
@@ -227,13 +270,22 @@ static void adjust_item(int item, int dir) {
 
 static void item_text(int item, const char **label, char *val, size_t vsz) {
     switch (item) {
+    case ITEM_OUT_RES: {
+        *label = tr("Salida HDMI PS5 (reiniciar)", "PS5 HDMI Output (restart)");
+        int idx = out_res_get_idx();
+        if (idx == 1) snprintf(val, vsz, "%s", tr("1440p (Experimental)", "1440p (Experimental)"));
+        else if (idx == 2) snprintf(val, vsz, "%s", tr("4K 2160p (Experimental)", "4K 2160p (Experimental)"));
+        else snprintf(val, vsz, "%s", tr("1080p (Recomendado)", "1080p (Recommended)"));
+        break;
+    }
     case ITEM_RES:
         *label = tr("Resolución Interna", "Internal Resolution");
         switch (g_settings.res_mode) {
         case RES_DYNAMIC: snprintf(val, vsz, "%s", tr("Dinámica (60 FPS)", "Dynamic (60 FPS)")); break;
-        case RES_Q75:     snprintf(val, vsz, "75%% (810p)"); break;
-        case RES_Q50:     snprintf(val, vsz, "50%% (540p)"); break;
-        default:          snprintf(val, vsz, "%s", tr("1080p Nativo", "1080p Native")); break;
+        case RES_Q75:     snprintf(val, vsz, "75%%"); break;
+        case RES_Q50:     snprintf(val, vsz, "50%%"); break;
+        case 2:           snprintf(val, vsz, "%s", tr("2x (4K Supersample)", "2x (4K Supersample)")); break;
+        default:          snprintf(val, vsz, "%s", tr("Nativa (Salida PS5)", "Native (PS5 Output)")); break;
         }
         break;
     case ITEM_UPSCALER:
@@ -420,8 +472,8 @@ static void draw_ps5_menu(ImDrawList *dl, float W, float H) {
     /* Dim backdrop */
     dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(4, 8, 18, 175));
 
-    float mw = 880.0f;
-    float mh = 790.0f;
+    float mw = 900.0f;
+    float mh = 830.0f;
     ImVec2 m0((W - mw) * 0.5f, (H - mh) * 0.5f);
     ImVec2 m1(m0.x + mw, m0.y + mh);
 
@@ -445,8 +497,8 @@ static void draw_ps5_menu(ImDrawList *dl, float W, float H) {
     dl->AddLine(ImVec2(m0.x + 28.0f, m0.y + 102.0f), ImVec2(m1.x - 28.0f, m0.y + 102.0f), COL_TRI_GOLD_DIM, 1.5f);
 
     /* Rows */
-    float y = m0.y + 116.0f;
-    float row_h = 47.0f;
+    float y = m0.y + 114.0f;
+    float row_h = 44.0f;
     float row_gap = 4.0f;
     for (int i = 0; i < ITEM_COUNT; i++) {
         bool active = (i == g_sel);
@@ -584,11 +636,11 @@ bool menu_handle_event(const SDL_Event *e) {
             return true;
         }
         if (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
-            if (e->gaxis.value < -18000) { g_sel = (g_sel - 1 + ITEM_COUNT) % ITEM_COUNT; g_nav_cooldown = 8; }
-            else if (e->gaxis.value > 18000) { g_sel = (g_sel + 1) % ITEM_COUNT; g_nav_cooldown = 8; }
+            if (e->gaxis.value < -18000) { if (g_sel > 0) g_sel--; g_exit_confirm = false; g_nav_cooldown = 8; }
+            else if (e->gaxis.value > 18000) { if (g_sel + 1 < ITEM_COUNT) g_sel++; g_exit_confirm = false; g_nav_cooldown = 8; }
         } else if (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) {
-            if (e->gaxis.value < -18000) { adjust_item(g_sel, -1); g_nav_cooldown = 10; }
-            else if (e->gaxis.value > 18000) { adjust_item(g_sel, +1); g_nav_cooldown = 10; }
+            if (e->gaxis.value < -18000) { g_exit_confirm = false; adjust_item(g_sel, -1); g_nav_cooldown = 10; }
+            else if (e->gaxis.value > 18000) { g_exit_confirm = false; adjust_item(g_sel, +1); g_nav_cooldown = 10; }
         }
         return true;
     }
@@ -606,15 +658,18 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 
     ImGui::SetCurrentContext(g_imgui_ctx);
     ImGuiIO &io = ImGui::GetIO();
-    io.DisplaySize = ImVec2((float)target_w, (float)target_h);
+    const float logical_w = 1920.0f;
+    const float logical_h = 1080.0f;
+    io.DisplaySize = ImVec2(logical_w, logical_h);
+    io.DisplayFramebufferScale = ImVec2((float)target_w / logical_w, (float)target_h / logical_h);
     io.DeltaTime = 1.0f / 60.0f;
 
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
 
     ImDrawList *dl = ImGui::GetForegroundDrawList();
-    if (show_hud) draw_hud_overlay(dl, (float)target_w, (float)target_h);
-    if (show_menu) draw_ps5_menu(dl, (float)target_w, (float)target_h);
+    if (show_hud) draw_hud_overlay(dl, logical_w, logical_h);
+    if (show_menu) draw_ps5_menu(dl, logical_w, logical_h);
 
     ImGui::Render();
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)cmd);

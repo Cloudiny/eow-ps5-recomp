@@ -325,12 +325,54 @@ bool SDLCALL SDL_Vulkan_CreateSurface(
         return false;
     }
 
+    /* Read user-selected PS5 output resolution from <data_root>/ps5_output_res.txt (1080 / 1440 / 2160). */
+    uint32_t want_w = 1920, want_h = 1080;
+    const char *root = getenv("EOWRECOMP_DATA_ROOT");
+    if (root && *root) {
+        char res_path[320];
+        snprintf(res_path, sizeof(res_path), "%s/ps5_output_res.txt", root);
+        FILE *rf = fopen(res_path, "rb");
+        if (rf) {
+            char rbuf[32] = {0};
+            if (fgets(rbuf, sizeof(rbuf), rf)) {
+                int v = atoi(rbuf);
+                if (v == 1440) { want_w = 2560; want_h = 1440; }
+                else if (v == 2160 || v == 4) { want_w = 3840; want_h = 2160; }
+            }
+            fclose(rf);
+        }
+    }
+
     uint32_t pick = 0;
+    bool found_exact = false;
     for (uint32_t i = 0; i < mode_count; ++i) {
         const VkDisplayModeParametersKHR *p = &modes[i].parameters;
-        if (p->visibleRegion.width == 1920 && p->visibleRegion.height == 1080) {
+        if (p->visibleRegion.width == want_w && p->visibleRegion.height == want_h) {
             pick = i;
+            found_exact = true;
             if (p->refreshRate >= 59000 && p->refreshRate <= 61000) break;
+        }
+    }
+    if (!found_exact && want_h > 1080) {
+        /* Fallback: if 1440p isn't offered by the TV, try 4K, then 1080p. */
+        uint32_t fb_w = (want_h == 1440) ? 3840 : 2560;
+        uint32_t fb_h = (want_h == 1440) ? 2160 : 1440;
+        for (uint32_t i = 0; i < mode_count; ++i) {
+            const VkDisplayModeParametersKHR *p = &modes[i].parameters;
+            if (p->visibleRegion.width == fb_w && p->visibleRegion.height == fb_h) {
+                pick = i;
+                found_exact = true;
+                if (p->refreshRate >= 59000 && p->refreshRate <= 61000) break;
+            }
+        }
+    }
+    if (!found_exact) {
+        for (uint32_t i = 0; i < mode_count; ++i) {
+            const VkDisplayModeParametersKHR *p = &modes[i].parameters;
+            if (p->visibleRegion.width == 1920 && p->visibleRegion.height == 1080) {
+                pick = i;
+                if (p->refreshRate >= 59000 && p->refreshRate <= 61000) break;
+            }
         }
     }
 
