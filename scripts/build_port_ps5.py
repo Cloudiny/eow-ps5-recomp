@@ -958,11 +958,12 @@ def link_and_package(
     param["attribute3"] = 0x140040
     param.setdefault("kernel", {})["flexibleMemorySize"] = FLEXIBLE_MEMORY_BYTES
     suffix = " (Headless)" if mode == "headless" else ""
+    display_title = f"{APP_TITLE} [{TITLE_ID}]{suffix}"
     param["localizedParameters"] = {
         "defaultLanguage": "en-US",
-        "en-US": {"titleName": f"{APP_TITLE}{suffix}"},
-        "es-MX": {"titleName": f"{APP_TITLE}{suffix}"},
-        "es-ES": {"titleName": f"{APP_TITLE}{suffix}"},
+        "en-US": {"titleName": display_title},
+        "es-MX": {"titleName": display_title},
+        "es-ES": {"titleName": display_title},
     }
     write_if_changed(sce_sys_out / "param.json", json.dumps(param, indent=2) + "\n")
     if not (sce_sys_out / "icon0.png").is_file():
@@ -1604,7 +1605,8 @@ def build_eow_port(
     if mode == "vulkan" and base_romfs is not None and base_romfs.is_dir():
         ps_keep = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "Keep.arc"
         ps_main = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "GameMain.arc"
-        if not (ps_keep.is_file() and ps_main.is_file()):
+        ps_pic = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "Pictogram.bffnt"
+        if not (ps_keep.is_file() and ps_main.is_file() and ps_pic.is_file()):
             try:
                 import eow_ps_prompts
                 eow_ps_prompts.generate_eow_ps_prompts(base_romfs, resolved_out)
