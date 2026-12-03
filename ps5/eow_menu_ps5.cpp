@@ -66,6 +66,7 @@ enum {
 static std::atomic<int> g_menu_open{0};
 static std::atomic<int> g_hud_mode{0}; /* 0=off, 1=compact pill, 2=full PS5 card */
 static int g_sel = 0;
+static bool g_exit_confirm = false;
 static int g_nav_cooldown = 0;
 static bool g_imgui_ready = false;
 static bool g_imgui_failed = false;
@@ -210,8 +211,12 @@ static void adjust_item(int item, int dir) {
     }
     case ITEM_EXIT_PS5:
         if (dir == 0) {
-            settings_save();
-            plat_terminate();
+            if (!g_exit_confirm) {
+                g_exit_confirm = true;
+            } else {
+                settings_save();
+                plat_terminate();
+            }
         }
         break;
     default:
@@ -284,7 +289,9 @@ static void item_text(int item, const char **label, char *val, size_t vsz) {
         break;
     case ITEM_EXIT_PS5:
         *label = tr("Salir al Menú Principal de PS5", "Exit to PS5 Home Screen");
-        snprintf(val, vsz, "%s", tr("Pulsa X", "Press X"));
+        snprintf(val, vsz, "%s", g_exit_confirm
+                                     ? tr("¿Seguro? Pulsa X otra vez", "Sure? Press X again")
+                                     : tr("Pulsa X", "Press X"));
         break;
     default:
         *label = "";
@@ -543,21 +550,26 @@ bool menu_handle_event(const SDL_Event *e) {
     if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
         switch (e->gbutton.button) {
         case SDL_GAMEPAD_BUTTON_DPAD_UP:
-            g_sel = (g_sel - 1 + ITEM_COUNT) % ITEM_COUNT;
+            if (g_sel > 0) g_sel--;
+            g_exit_confirm = false;
             break;
         case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
-            g_sel = (g_sel + 1) % ITEM_COUNT;
+            if (g_sel + 1 < ITEM_COUNT) g_sel++;
+            g_exit_confirm = false;
             break;
         case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+            g_exit_confirm = false;
             adjust_item(g_sel, -1);
             break;
         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+            g_exit_confirm = false;
             adjust_item(g_sel, +1);
             break;
         case SDL_GAMEPAD_BUTTON_SOUTH: /* Cross (X) */
             adjust_item(g_sel, (g_sel == ITEM_EXIT_PS5) ? 0 : +1);
             break;
         case SDL_GAMEPAD_BUTTON_EAST:  /* Circle (O) */
+            g_exit_confirm = false;
             settings_save();
             g_menu_open.store(0);
             break;
