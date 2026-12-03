@@ -94,7 +94,9 @@ static bool is_es(void) {
 }
 
 static const char *tr(const char *es, const char *en) {
-    return is_es() ? es : en;
+    (void)es;
+    (void)is_es;
+    return en;
 }
 
 /* ---- Procedural Tri-Rod Triangle Emblem ---- */
@@ -492,10 +494,10 @@ static void draw_ps5_menu(ImDrawList *dl, float W, float H) {
     /* Header */
     draw_tri_emblem(dl, ImVec2(m0.x + 54.0f, m0.y + 54.0f), 20.0f, COL_TRI_GOLD_GLOW, COL_ECHO_CYAN);
     dl->AddText(g_font_title, 30.0f, ImVec2(m0.x + 92.0f, m0.y + 30.0f), COL_TRI_GOLD_GLOW,
-                tr("ECHOES OF WISDOM — AJUSTES PS5", "ECHOES OF WISDOM — PS5 SETTINGS"));
+                tr("ECHOES OF WISDOM - PS5 SETTINGS", "ECHOES OF WISDOM - PS5 SETTINGS"));
     dl->AddText(g_font_body, 18.0f, ImVec2(m0.x + 92.0f, m0.y + 66.0f), COL_ECHO_CYAN,
-                tr("Port Nativo PlayStation 5  •  RADV NAVI21  •  100% Offline",
-                   "PlayStation 5 Native Port  •  RADV NAVI21  •  100% Offline"));
+                tr("PlayStation 5 Native Port  |  RADV NAVI21  |  100% Offline",
+                   "PlayStation 5 Native Port  |  RADV NAVI21  |  100% Offline"));
 
     /* Gold divider */
     dl->AddLine(ImVec2(m0.x + 28.0f, m0.y + 102.0f), ImVec2(m1.x - 28.0f, m0.y + 102.0f), COL_TRI_GOLD_DIM, 1.5f);
