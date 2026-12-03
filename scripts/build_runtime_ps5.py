@@ -280,8 +280,15 @@ def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
         )
         if rel == "nvn/vulkan/shaders.c":
             patched = (
+                "#include <stddef.h>\n"
+                "#include <stdint.h>\n"
                 "extern const char *port_ps5_data_root(void);\n"
+                "extern uint32_t *eow_ps5_shader_pack_load(uint64_t hash, size_t *nwords);\n"
                 + patched.replace(
+                    "uint32_t *out = nocache ? NULL : cache_load(h, nwords);",
+                    "uint32_t *out = nocache ? NULL : eow_ps5_shader_pack_load(h, nwords);\n"
+                    "    if (!out && !nocache) out = cache_load(h, nwords);",
+                ).replace(
                     'char path[64];\n    snprintf(path, sizeof path, "cache/spirv/%016llx.spv", (unsigned long long)h);',
                     'char path[384];\n    snprintf(path, sizeof path, "%s/shader-cache/%016llx.spv", port_ps5_data_root(), (unsigned long long)h);',
                 ).replace(
@@ -409,6 +416,7 @@ def collect_sources(
                 PS5_DIR / "port_fg_bridge.c",
                 PS5_DIR / "eow_sdl_ps5.c",
                 PS5_DIR / "eow_shaderc_ps5.c",
+                PS5_DIR / "eow_shader_pack_ps5.c",
             ]
         )
 
