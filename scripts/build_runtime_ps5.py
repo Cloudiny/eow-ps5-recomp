@@ -270,7 +270,7 @@ def generate_eow_generated_headers(inc_dir: Path) -> str:
 
 def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
     """Apply clean staged PS5 patches without mutating upstream."""
-    if rel in ("dispatch.c", "ipc.c", "kernel.c", "main.c", "nvn/vulkan/device.c", "nvn/vulkan/shaders.c"):
+    if rel in ("dispatch.c", "hle/vi.c", "ipc.c", "kernel.c", "main.c", "nvn/vulkan/device.c", "nvn/vulkan/shaders.c"):
         text = src.read_text(encoding="utf-8")
         patched = text.replace(
             "#elif defined(__linux__)", "#elif defined(__linux__) || defined(PORT_PS5)"
@@ -278,6 +278,13 @@ def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
             "#if defined(_WIN32) || defined(__linux__)",
             "#if defined(_WIN32) || defined(__linux__) || defined(PORT_PS5)",
         )
+        if rel == "hle/vi.c":
+            patched = patched.replace(
+                "pthread_mutex_lock(&g_klock);",
+                'uint64_t _vt0 = plat_now_ns(); pthread_mutex_lock(&g_klock); '
+                'uint64_t _vdt = (plat_now_ns() - _vt0) / 1000000ull; '
+                'if (_vdt > 100) LOG("[vi] g_klock WAIT %llums!\\n", (unsigned long long)_vdt);',
+            )
         if rel == "nvn/vulkan/shaders.c":
             patched = (
                 "#include <stddef.h>\n"
@@ -309,6 +316,12 @@ def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
                 "pthread_create(&t->host, &attr, thread_main, t);",
                 'int _ps5_prc = pthread_create(&t->host, &attr, thread_main, t); '
                 'if (_ps5_prc != 0) LOG("[kernel] pthread_create FAILED rc=%d handle=0x%x\\n", _ps5_prc, t->handle);',
+            ) + (
+                "\nint kernel_sample_main_thread(pthread_t *out) {\n"
+                "    for (KThread *t = g_threads; t; t = t->anext)\n"
+                "        if (t->id == 80 && t->started && !t->finished) { *out = t->host; return 1; }\n"
+                "    return 0;\n"
+                "}\n"
             )
         if rel == "nvn/vulkan/device.c":
             patched = (
