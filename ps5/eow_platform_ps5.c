@@ -20,6 +20,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 #include <ps5platform/kernel.h>
@@ -78,6 +79,7 @@ extern void plat_mem_fault_hook(int (*fn)(uint64_t addr));
 extern uint64_t renderer_present_count(void) __attribute__((weak));
 extern void kernel_dump_threads(void) __attribute__((weak));
 extern void kernel_unstick(void) __attribute__((weak));
+extern int kernel_sample_main_thread(pthread_t *out) __attribute__((weak));
 extern bool rt_fault_watch(uint64_t fault_addr, uint64_t host_pc) __attribute__((weak));
 
 /* ---- Klog & multi-storage data root ---- */
@@ -254,8 +256,11 @@ void plat_thread_priority(int prio) {
 }
 
 void plat_thread_realtime(uint64_t period_ns) {
+    /* vsync_thread sleeps 16.67ms and wakes for ~1us to signal vsync_event;
+     * give it higher FIFO priority (512) than guest/worker threads (700) so
+     * CPU-bound guest or shader work can never starve vsync delivery. */
     (void)period_ns;
-    plat_thread_priority(1);
+    (void)scePthreadSetprio(pthread_self(), 512);
 }
 
 void plat_thread_name(const char *name) {
@@ -278,6 +283,51 @@ void plat_frame_work(uint64_t busy_ns, uint64_t target_ns) {
 }
 
 /* ---- process ---- */
+
+static volatile uint64_t g_sampled_rip = 0;
+static volatile uint64_t g_sampled_rbp = 0;
+static volatile uint64_t g_sampled_rsp = 0;
+static volatile uint64_t g_sampled_bt[12];
+static volatile int g_sampled_nbt = 0;
+static volatile int g_sampled_ready = 0;
+
+static void eow_rip_sig_handler(int sig, siginfo_t *si, void *uctx) {
+    (void)sig;
+    (void)si;
+    const ucontext_t *uc = (const ucontext_t *)uctx;
+    int n = 0;
+    if (uc) {
+        uint64_t rip = (uint64_t)uc->uc_mcontext.mc_rip;
+        uint64_t rbp = (uint64_t)uc->uc_mcontext.mc_rbp;
+        uint64_t rsp = (uint64_t)uc->uc_mcontext.mc_rsp;
+        g_sampled_rip = rip;
+        g_sampled_rbp = rbp;
+        g_sampled_rsp = rsp;
+        /* Walk frame pointers if valid within 1 MiB of rsp */
+        uint64_t fp = rbp;
+        for (int i = 0; i < 6 && fp >= rsp && fp < rsp + 0x100000ull && (fp & 7ull) == 0; i++) {
+            uint64_t next_fp = ((const uint64_t *)(uintptr_t)fp)[0];
+            uint64_t ret = ((const uint64_t *)(uintptr_t)fp)[1];
+            if (ret >= 0x400000ull && ret < 0x20000000ull && n < 12) g_sampled_bt[n++] = ret;
+            if (next_fp <= fp) break;
+            fp = next_fp;
+        }
+        /* Also scan top 2 KiB of stack for PIE code return addresses */
+        if (rsp > 0x100000ull && (rsp & 7ull) == 0) {
+            const uint64_t *sp = (const uint64_t *)(uintptr_t)rsp;
+            for (int i = 0; i < 256 && n < 12; i++) {
+                uint64_t v = sp[i];
+                if (v >= 0x400000ull && v < 0x20000000ull) {
+                    int dup = 0;
+                    for (int j = 0; j < n; j++) if (g_sampled_bt[j] == v) { dup = 1; break; }
+                    if (!dup) g_sampled_bt[n++] = v;
+                }
+            }
+        }
+    }
+    g_sampled_nbt = n;
+    __atomic_store_n(&g_sampled_ready, 1, __ATOMIC_RELEASE);
+}
 
 static void eow_crash_sig_handler(int sig, siginfo_t *si, void *uc) {
     (void)uc;
@@ -321,17 +371,21 @@ void plat_init(void) {
         /* Cap concurrent RADV LLVM shader/pipeline workers so PS5 FMEM (~700 MiB free)
          * never thrashes or stalls when entering a new area with 20+ new shaders. */
         setenv("EOWRECOMP_SHADER_THREADS", "2", 0);
-        char log_path[320];
-        snprintf(log_path, sizeof(log_path), "%s/logs/eow.log", root);
-        if (freopen(log_path, "w", stderr) != NULL) {
-            setvbuf(stderr, NULL, _IONBF, 0);
+        /* Redirect stdout/stderr to /dev/null unless EOWRECOMP_VERBOSE_LOG=1 is set:
+         * PS5 libc's stderr flushes synchronously on every fprintf(), causing 700-1800ms
+         * VFS stalls during [audren]/[shader]/[vk] log bursts. Heartbeat telemetry is
+         * written cleanly every 2s to /data/eow-ps5/logs/eow.log by eow_ps5_watchdog. */
+        (void)mkdir("/data/eow-ps5", 0777);
+        (void)mkdir("/data/eow-ps5/logs", 0777);
+        const char *log_target = getenv("EOWRECOMP_VERBOSE_LOG")
+                                     ? "/data/eow-ps5/logs/eow.log"
+                                     : "/dev/null";
+        if (freopen(log_target, "w", stderr) != NULL) {
             int fd = fileno(stderr);
             if (fd >= 0) {
                 if (fd != STDERR_FILENO) (void)dup2(fd, STDERR_FILENO);
                 (void)dup2(fd, STDOUT_FILENO);
             }
-            fprintf(stderr, "[eow-ps5] plat_init ok: root=%s\n", root);
-            fflush(stderr);
         }
     }
     struct sigaction sa;
@@ -341,6 +395,11 @@ void plat_init(void) {
     (void)sigaction(SIGSYS, &sa, NULL);
     (void)sigaction(SIGILL, &sa, NULL);
     (void)sigaction(SIGABRT, &sa, NULL);
+    struct sigaction sa_rip;
+    memset(&sa_rip, 0, sizeof(sa_rip));
+    sa_rip.sa_sigaction = eow_rip_sig_handler;
+    sa_rip.sa_flags = SA_SIGINFO | SA_RESTART;
+    (void)sigaction(SIGUSR2, &sa_rip, NULL);
     setenv("EOWRECOMP_NO_LAUNCHER", "1", 0);
     pthread_t wd;
     if (pthread_create(&wd, NULL, eow_watchdog_thread, NULL) == 0) {
@@ -424,17 +483,31 @@ static void *eow_ps5_watchdog(void *arg) {
     /* kernel_unstick() zeroes guest condvar words and is strictly opt-in (EOWRECOMP_UNSTICK=1);
      * firing it during a >2s shader compile corrupts live guest condvars and causes freezes. */
     int do_unstick = getenv("EOWRECOMP_UNSTICK") != NULL;
+    int hb_fd = open("/data/eow-ps5/logs/eow.log", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    uint64_t hb_last_pres = 0;
+    uint64_t hb_last_ns = plat_now_ns();
+    int hb_ticks = 0;
     for (;;) {
         uint64_t t_before = plat_now_ns();
         plat_sleep_ns(100000000ull);
-        uint64_t dt_ms = (plat_now_ns() - t_before) / 1000000ull;
-        if (dt_ms > 2000) {
-            fprintf(stderr, "[eow-ps5] WATCHDOG SLEEP STALL: dt=%llums stage=%s presents=%llu\n",
-                    (unsigned long long)dt_ms, g_eow_ps5_stage ? g_eow_ps5_stage : "?",
-                    (unsigned long long)(renderer_present_count ? renderer_present_count() : 0));
+        uint64_t t_after = plat_now_ns();
+        uint64_t dt_sleep_ms = (t_after - t_before) / 1000000ull;
+        uint64_t cur = renderer_present_count ? renderer_present_count() : 0;
+        if (++hb_ticks >= 20 && hb_fd >= 0) {
+            hb_ticks = 0;
+            double dt_s = (double)(t_after - hb_last_ns) / 1e9;
+            double fps = dt_s > 0.01 ? (double)(cur - hb_last_pres) / dt_s : 0.0;
+            char hb[256];
+            int n = snprintf(hb, sizeof(hb),
+                             "[eow-ps5] t=%.1f presents=%llu fps=%.1f sleep=%llums stage=%s\n",
+                             (double)t_after / 1e9, (unsigned long long)cur, fps,
+                             (unsigned long long)dt_sleep_ms,
+                             g_eow_ps5_stage ? g_eow_ps5_stage : "?");
+            if (n > 0) (void)write(hb_fd, hb, (size_t)n);
+            hb_last_pres = cur;
+            hb_last_ns = t_after;
         }
         if (!renderer_present_count) continue;
-        uint64_t cur = renderer_present_count();
         if (cur != last) {
             last = cur;
             still = 0;
@@ -443,10 +516,16 @@ static void *eow_ps5_watchdog(void *arg) {
         }
         if (!seen_frame) continue;
         still++;
-        if (still == 150) {
-            fprintf(stderr, "[eow-ps5] STUCK still=%d stage=%s presents=%llu\n",
-                    still, g_eow_ps5_stage ? g_eow_ps5_stage : "?", (unsigned long long)cur);
-            if (kernel_dump_threads) kernel_dump_threads();
+        static int stall_dumps = 0;
+        if (still == 150 && stall_dumps < 2) {
+            stall_dumps++;
+            if (hb_fd >= 0) {
+                char msg[160];
+                int n = snprintf(msg, sizeof(msg), "[eow-ps5] STALL #%d still=%d stage=%s presents=%llu\n",
+                                 stall_dumps, still, g_eow_ps5_stage ? g_eow_ps5_stage : "?",
+                                 (unsigned long long)cur);
+                if (n > 0) (void)write(hb_fd, msg, (size_t)n);
+            }
         }
         if (do_unstick && still >= 150 && still % 50 == 0 && kernel_unstick) kernel_unstick();
     }
