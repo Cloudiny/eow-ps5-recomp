@@ -486,31 +486,34 @@ static void poll_ps5_combos(void) {
         }
     }
 
-    static std::atomic<int> prev_menu_combo{0};
-    static std::atomic<int> prev_hud_combo{0};
+    static int prev_menu_combo = 0;
+    static int prev_hud_combo = 0;
+    static uint64_t last_menu_toggle_ns = 0;
+    static uint64_t last_hud_toggle_ns = 0;
     if (!port_pad_buttons) return;
 
     uint32_t raw = port_pad_buttons(0);
+    uint64_t now = plat_now_ns();
     int menu_combo = (((raw & EOW_MENU_BTN_L1) && (raw & EOW_MENU_BTN_R1) && (raw & EOW_MENU_BTN_OPTIONS)) ||
                       ((raw & EOW_MENU_BTN_TOUCHPAD) && (raw & EOW_MENU_BTN_OPTIONS))) ? 1 : 0;
     int hud_combo  = ((raw & EOW_MENU_BTN_L3) && (raw & EOW_MENU_BTN_R3)) ? 1 : 0;
 
-    if (menu_combo && !prev_menu_combo.exchange(1)) {
+    if (menu_combo && !prev_menu_combo && (now - last_menu_toggle_ns) > 450000000ull) {
+        last_menu_toggle_ns = now;
         int was = g_menu_open.load();
         g_menu_open.store(was ? 0 : 1);
         if (was) settings_save();
-    } else if (!menu_combo) {
-        prev_menu_combo.store(0);
     }
+    prev_menu_combo = menu_combo;
 
-    if (hud_combo && !prev_hud_combo.exchange(1)) {
+    if (hud_combo && !prev_hud_combo && (now - last_hud_toggle_ns) > 450000000ull) {
+        last_hud_toggle_ns = now;
         int m = (g_hud_mode.load() + 1) % 3;
         g_hud_mode.store(m);
         g_settings.show_fps = (m > 0);
         settings_save();
-    } else if (!hud_combo) {
-        prev_hud_combo.store(0);
     }
+    prev_hud_combo = hud_combo;
 }
 
 /* ---- C Hooks called by EoWRecomp runtime ---- */
@@ -534,7 +537,6 @@ void menu_test_open(void) {
 }
 
 bool menu_handle_event(const SDL_Event *e) {
-    poll_ps5_combos();
     if (!g_menu_open.load()) return false;
     if (!e) return true;
 
@@ -556,7 +558,6 @@ bool menu_handle_event(const SDL_Event *e) {
             adjust_item(g_sel, (g_sel == ITEM_EXIT_PS5) ? 0 : +1);
             break;
         case SDL_GAMEPAD_BUTTON_EAST:  /* Circle (O) */
-        case SDL_GAMEPAD_BUTTON_START: /* Options */
             settings_save();
             g_menu_open.store(0);
             break;

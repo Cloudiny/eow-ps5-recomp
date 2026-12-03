@@ -270,7 +270,7 @@ def generate_eow_generated_headers(inc_dir: Path) -> str:
 
 def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
     """Apply clean staged PS5 patches without mutating upstream."""
-    if rel in ("dispatch.c", "hle/vi.c", "ipc.c", "kernel.c", "main.c", "nvn/vulkan/device.c", "nvn/vulkan/shaders.c", "services/fs.c"):
+    if rel in ("dispatch.c", "hle/vi.c", "ipc.c", "kernel.c", "main.c", "nvn/vulkan/device.c", "nvn/vulkan/shaders.c", "services/fs.c", "services/time.c"):
         text = src.read_text(encoding="utf-8")
         patched = text.replace(
             "#elif defined(__linux__)", "#elif defined(__linux__) || defined(PORT_PS5)"
@@ -301,6 +301,11 @@ def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
                     "        if (a->addr && size > 0) (void)port_ps5_mem_back_range(a->addr, (uint64_t)size, 0);\n"
                     "        if (pwrite(f->fd, (void *)(uintptr_t)a->addr, (size_t)size, off) < 0) resp->result = errno_result();",
                 )
+            )
+        if rel == "services/time.c":
+            patched = patched.replace(
+                'memcpy(o + 16, utc ? "UTC" : tm.tm_zone, 4);',
+                'memcpy(o + 16, (utc || !tm.tm_zone) ? "UTC" : tm.tm_zone, 4);',
             )
         if rel == "hle/vi.c":
             patched = patched.replace(
