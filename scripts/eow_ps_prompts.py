@@ -277,8 +277,213 @@ def patch_ui_arc(src_arc: Path, dst_arc: Path, encoded_buttons: dict[str, bytes]
     return patched_count
 
 
+# Unicode Private Use Area codepoints in Pictogram.bffnt -> PlayStation button kind
+PICTOGRAM_CODEPOINTS = {
+    0xE0A0: "circle",    # Switch A (filled)
+    0xE0A1: "cross",     # Switch B (filled)
+    0xE0A2: "triangle",  # Switch X (filled)
+    0xE0A3: "square",    # Switch Y (filled)
+    0xE0A4: "L1",        # Switch L
+    0xE0A5: "R1",        # Switch R
+    0xE0A6: "L2",        # Switch ZL
+    0xE0A7: "R2",        # Switch ZR
+    0xE0B3: "options",   # Switch +
+    0xE0B4: "touchpad",  # Switch -
+    0xE0E0: "circle",    # Switch A (alt)
+    0xE0E1: "cross",     # Switch B (alt)
+    0xE0E2: "triangle",  # Switch X (alt)
+    0xE0E3: "square",    # Switch Y (alt)
+    0xE0E4: "L1",        # Switch L (alt)
+    0xE0E5: "R1",        # Switch R (alt)
+    0xE0E6: "L2",        # Switch ZL (alt)
+    0xE0E7: "R2",        # Switch ZR (alt)
+    0xE0EF: "options",   # Switch + (alt)
+    0xE0F0: "touchpad",  # Switch - (alt)
+}
+
+_BC7_W4 = (0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64)
+
+
+def encode_bc7_mode6_block(pixels: list[tuple[int, int, int, int]]) -> bytes:
+    """Encode 16 RGBA pixels (4x4 block) into a 16-byte BC7 Mode 6 block (RGBA7777 + p-bits)."""
+    # Find min/max endpoints across RGBA (monochrome white-on-dark glyphs are near-collinear)
+    e0 = [
+        min(p[0] for p in pixels),
+        min(p[1] for p in pixels),
+        min(p[2] for p in pixels),
+        min(p[3] for p in pixels),
+    ]
+    e1 = [
+        max(p[0] for p in pixels),
+        max(p[1] for p in pixels),
+        max(p[2] for p in pixels),
+        max(p[3] for p in pixels),
+    ]
+    # Quantize to 7 bits + shared p-bit per endpoint
+    p0 = (e0[3] & 1)
+    p1 = (e1[3] & 1)
+    r0, g0, b0, a0 = e0[0] >> 1, e0[1] >> 1, e0[2] >> 1, e0[3] >> 1
+    r1, g1, b1, a1 = e1[0] >> 1, e1[1] >> 1, e1[2] >> 1, e1[3] >> 1
+
+    c0 = ((r0 << 1) | p0, (g0 << 1) | p0, (b0 << 1) | p0, (a0 << 1) | p0)
+    c1 = ((r1 << 1) | p1, (g1 << 1) | p1, (b1 << 1) | p1, (a1 << 1) | p1)
+
+    pal = [
+        (
+            ((64 - w) * c0[0] + w * c1[0] + 32) >> 6,
+            ((64 - w) * c0[1] + w * c1[1] + 32) >> 6,
+            ((64 - w) * c0[2] + w * c1[2] + 32) >> 6,
+            ((64 - w) * c0[3] + w * c1[3] + 32) >> 6,
+        )
+        for w in _BC7_W4
+    ]
+    idxs = []
+    for pr, pg, pb, pa in pixels:
+        best_j = min(
+            range(16),
+            key=lambda j: (pr - pal[j][0]) ** 2 + (pg - pal[j][1]) ** 2 + (pb - pal[j][2]) ** 2 + (pa - pal[j][3]) ** 2,
+        )
+        idxs.append(best_j)
+
+    # Anchor constraint for Mode 6: index 0 MSB must be 0 (< 8)
+    if idxs[0] >= 8:
+        r0, r1 = r1, r0
+        g0, g1 = g1, g0
+        b0, b1 = b1, b0
+        a0, a1 = a1, a0
+        p0, p1 = p1, p0
+        idxs = [15 - i for i in idxs]
+
+    bits = 1 << 6  # Mode 6
+    bits |= (r0 & 0x7F) << 7
+    bits |= (r1 & 0x7F) << 14
+    bits |= (g0 & 0x7F) << 21
+    bits |= (g1 & 0x7F) << 28
+    bits |= (b0 & 0x7F) << 35
+    bits |= (b1 & 0x7F) << 42
+    bits |= (a0 & 0x7F) << 49
+    bits |= (a1 & 0x7F) << 56
+    bits |= (p0 & 1) << 63
+    bits |= (p1 & 1) << 64
+    bits |= (idxs[0] & 0x7) << 65
+    pos = 68
+    for i in range(1, 16):
+        bits |= (idxs[i] & 0xF) << pos
+        pos += 4
+    return bits.to_bytes(16, "little")
+
+
+def _tegra_gob_offset(xb: int, y: int, width_gobs: int, bh_log2: int) -> int:
+    block_size = 512 << bh_log2
+    gob_x = xb >> 6
+    gob_y = y >> 3
+    block_y = gob_y >> bh_log2
+    gob_in_block_y = gob_y & ((1 << bh_log2) - 1)
+    xi = xb & 63
+    yi = y & 7
+    intra = (
+        ((xi >> 5) << 8)
+        | ((yi >> 1) << 6)
+        | (((xi >> 4) & 1) << 5)
+        | ((yi & 1) << 4)
+        | (xi & 0x0F)
+    )
+    return block_y * width_gobs * block_size + gob_x * block_size + gob_in_block_y * 512 + intra
+
+
+def patch_pictogram_bffnt(src_bffnt: Path, dst_bffnt: Path) -> int:
+    """Patch PlayStation DualSense glyphs in-place inside Pictogram.bffnt (BC7 Mode 6)."""
+    buf = bytearray(src_bffnt.read_bytes())
+    tglp = buf.find(b"TGLP")
+    bntx_off = buf.find(b"BNTX")
+    if tglp < 0 or bntx_off < 0:
+        return 0
+    cw, ch, scnt, _maxw, _ssz, _base, _sfmt, cols, rows, sw, sh, _sdoff = struct.unpack(
+        "<BBBB I HHHHHH I", buf[tglp + 8 : tglp + 32]
+    )
+    ptrs_off = struct.unpack("<Q", buf[bntx_off + 0x28 : bntx_off + 0x30])[0]
+    bo = struct.unpack("<Q", buf[bntx_off + ptrs_off : bntx_off + ptrs_off + 8])[0]
+    mip_ptr = struct.unpack("<Q", buf[bntx_off + bo + 0x70 : bntx_off + bo + 0x78])[0]
+    tex_rel = struct.unpack("<Q", buf[bntx_off + mip_ptr : bntx_off + mip_ptr + 8])[0]
+    tex_base = bntx_off + tex_rel
+
+    # Build codepoint -> glyph index map from CMAP tables (BFFNT v4.1)
+    cmap_dict: dict[int, int] = {}
+    pos = 0
+    while True:
+        cm = buf.find(b"CMAP", pos)
+        if cm < 0:
+            break
+        c0, c1, mtype, _pad, _nxt = struct.unpack("<IIHHI", buf[cm + 8 : cm + 24])
+        if mtype == 0:
+            g0 = struct.unpack("<H", buf[cm + 24 : cm + 26])[0]
+            for c in range(c0, c1 + 1):
+                cmap_dict[c] = g0 + (c - c0)
+        elif mtype == 1:
+            for k in range(c1 - c0 + 1):
+                g = struct.unpack("<H", buf[cm + 24 + k * 2 : cm + 26 + k * 2])[0]
+                if g != 0xFFFF:
+                    cmap_dict[c0 + k] = g
+        pos = cm + 4
+
+    wb, hb = sw // 4, sh // 4
+    row_bytes = wb * 16
+    width_gobs = (row_bytes + 63) // 64
+    bh_log2 = 4  # 1024x1024 -> 256 block rows -> 32 GOB rows -> capped at log2=4
+    sheet_stride = (sw // 4) * (sh // 4) * 16  # 0x100000 per 1024x1024 BC7 sheet
+    per_sheet = cols * rows
+    cell_step_x = cw + 1
+    cell_step_y = ch + 1
+
+    # Pre-render 80x80 DualSense icons (centered inside 105x98 cell)
+    icons: dict[str, Image.Image] = {}
+    for kind in set(PICTOGRAM_CODEPOINTS.values()):
+        icons[kind] = render_ps_button(kind, (255, 255, 255, 255), size=80)
+
+    patched = 0
+    for code, kind in PICTOGRAM_CODEPOINTS.items():
+        g = cmap_dict.get(code)
+        if g is None:
+            continue
+        sheet = g // per_sheet
+        if sheet >= scnt:
+            continue
+        rem = g % per_sheet
+        row, col = rem // cols, rem % cols
+        # Compute 4-pixel-aligned inner cell box so we never touch neighboring glyphs
+        x0 = col * cell_step_x + 1
+        y0 = row * cell_step_y + 1
+        x1 = x0 + cw
+        y1 = y0 + ch
+        bx0 = (x0 + 3) // 4
+        by0 = (y0 + 3) // 4
+        bx1 = x1 // 4
+        by1 = y1 // 4
+        box_w = (bx1 - bx0) * 4
+        box_h = (by1 - by0) * 4
+        canvas = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
+        icon = icons[kind]
+        canvas.paste(icon, ((box_w - icon.width) // 2, (box_h - icon.height) // 2))
+        px = canvas.load()
+
+        sheet_off = tex_base + sheet * sheet_stride
+        for by in range(by0, by1):
+            for bx in range(bx0, bx1):
+                lx = (bx - bx0) * 4
+                ly = (by - by0) * 4
+                blk_px = [px[lx + dx, ly + dy] for dy in range(4) for dx in range(4)]
+                bc7 = encode_bc7_mode6_block(blk_px)
+                dst_off = sheet_off + _tegra_gob_offset(bx * 16, by, width_gobs, bh_log2)
+                buf[dst_off : dst_off + 16] = bc7
+        patched += 1
+
+    dst_bffnt.parent.mkdir(parents=True, exist_ok=True)
+    dst_bffnt.write_bytes(buf)
+    return patched
+
+
 def generate_eow_ps_prompts(romfs_dir: Path, out_dir: Path) -> list[Path]:
-    """Generate patched Keep.arc and GameMain.arc with DualSense button icons."""
+    """Generate patched Keep.arc, GameMain.arc, and Pictogram.bffnt with DualSense icons."""
     encoded: dict[str, bytes] = {}
     for tname, (kind, color) in BUTTON_SPECS.items():
         img = render_ps_button(kind, color, size=48)
@@ -293,6 +498,13 @@ def generate_eow_ps_prompts(romfs_dir: Path, out_dir: Path) -> list[Path]:
         count = patch_ui_arc(src, dst, encoded)
         print(f"[ps-prompts] Patched {count} DualSense button icons in {rel} -> {dst}")
         written.append(dst)
+
+    pic_src = romfs_dir / "region_common" / "ui" / "Pictogram.bffnt"
+    if pic_src.is_file():
+        pic_dst = out_dir / "romfs-patches-ps" / "region_common" / "ui" / "Pictogram.bffnt"
+        pcount = patch_pictogram_bffnt(pic_src, pic_dst)
+        print(f"[ps-prompts] Patched {pcount} DualSense inline glyphs in region_common/ui/Pictogram.bffnt -> {pic_dst}")
+        written.append(pic_dst)
     return written
 
 
