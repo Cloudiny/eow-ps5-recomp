@@ -102,6 +102,11 @@ void port_ps5_klog_signal_safe(const char *msg) {
     size_t len = 0;
     while (msg[len]) len++;
     if (len > 0) {
+        int fd = open("/data/eow-ps5/logs/crash.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (fd >= 0) {
+            (void)write(fd, msg, len);
+            close(fd);
+        }
         (void)write(STDERR_FILENO, msg, len);
     }
 }
@@ -329,14 +334,24 @@ static void eow_rip_sig_handler(int sig, siginfo_t *si, void *uctx) {
     __atomic_store_n(&g_sampled_ready, 1, __ATOMIC_RELEASE);
 }
 
-static void eow_crash_sig_handler(int sig, siginfo_t *si, void *uc) {
-    (void)uc;
-    char buf[160];
+static void eow_crash_sig_handler(int sig, siginfo_t *si, void *uctx) {
+    char buf[256];
     uintptr_t addr = si ? (uintptr_t)si->si_addr : 0;
+    const ucontext_t *uc = (const ucontext_t *)uctx;
+    uint64_t rip = uc ? (uint64_t)uc->uc_mcontext.mc_rip : 0;
     int n = snprintf(buf, sizeof(buf),
-                     "[eow-ps5] FATAL SIGNAL sig=%d code=%d addr=0x%llx\n",
-                     sig, si ? si->si_code : 0, (unsigned long long)addr);
-    if (n > 0) (void)write(STDERR_FILENO, buf, (size_t)n);
+                     "[eow-ps5] FATAL SIGNAL sig=%d code=%d addr=0x%llx rip=0x%llx (rel=0x%llx)\n",
+                     sig, si ? si->si_code : 0, (unsigned long long)addr,
+                     (unsigned long long)rip,
+                     (unsigned long long)(rip >= 0x400000ull ? rip - 0x400000ull : rip));
+    if (n > 0) {
+        int fd = open("/data/eow-ps5/logs/crash.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (fd >= 0) {
+            (void)write(fd, buf, (size_t)n);
+            close(fd);
+        }
+        (void)write(STDERR_FILENO, buf, (size_t)n);
+    }
     _exit(128 + sig);
 }
 
@@ -362,8 +377,17 @@ void plat_init(void) {
     if (root && *root) {
         setenv("EOWRECOMP_DATA_ROOT", root, 0);
         char save_path[320];
-        snprintf(save_path, sizeof(save_path), "%s/saves", root);
+        int32_t uid = 0;
+        if (sceUserServiceGetInitialUser && sceUserServiceGetInitialUser(&uid) == 0 && uid != 0) {
+            snprintf(save_path, sizeof(save_path), "%s/saves/user_%08x", root, (uint32_t)uid);
+        } else {
+            snprintf(save_path, sizeof(save_path), "%s/saves/user_default", root);
+        }
+        (void)mkdir(save_path, 0777);
         setenv("EOWRECOMP_SAVE_DIR", save_path, 0);
+        char cfg_path[320];
+        snprintf(cfg_path, sizeof(cfg_path), "%s/eowrecomp.ini", root);
+        setenv("EOWRECOMP_SETTINGS", cfg_path, 0);
         char mesa_path[320];
         snprintf(mesa_path, sizeof(mesa_path), "%s/mesa-cache", root);
         (void)mkdir(mesa_path, 0777);
@@ -484,6 +508,10 @@ static void *eow_ps5_watchdog(void *arg) {
      * firing it during a >2s shader compile corrupts live guest condvars and causes freezes. */
     int do_unstick = getenv("EOWRECOMP_UNSTICK") != NULL;
     int hb_fd = open("/data/eow-ps5/logs/eow.log", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (hb_fd >= 0) {
+        const char *hdr = "[eow-ps5] watchdog started\n";
+        (void)write(hb_fd, hdr, strlen(hdr));
+    }
     uint64_t hb_last_pres = 0;
     uint64_t hb_last_ns = plat_now_ns();
     int hb_ticks = 0;
