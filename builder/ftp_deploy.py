@@ -489,6 +489,10 @@ def _build_full_upload_plan(
         marker_file.write_text(f"{data_root}\n", encoding="utf-8", newline="\n")
     plan.append((marker_file, _assert_writable_remote(f"{title_root}/{DATA_ROOT_MARKER_NAME}")))
 
+    font_ttf = title_dir / "DejaVuSans.ttf"
+    if font_ttf.is_file():
+        plan.append((font_ttf, _assert_writable_remote(f"{title_root}/DejaVuSans.ttf")))
+
     has_dds_covers = (title_dir / "sce_sys" / "pic0.dds").is_file() and (
         title_dir / "sce_sys" / "pic1.dds"
     ).is_file()

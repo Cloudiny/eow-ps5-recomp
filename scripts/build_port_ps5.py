@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -1390,6 +1391,145 @@ def compile_eow_main_obj(build_dir: Path, mode: str, kit_data: dict[str, Any], s
     return obj
 
 
+def bundle_system_font(out_dir: Path) -> Path | None:
+    """Copy DejaVuSans.ttf into *out_dir* so runtime/hle/pl.c always finds a system font on PS5."""
+    dst = out_dir / "DejaVuSans.ttf"
+    if dst.is_file() and dst.stat().st_size > 0:
+        return dst
+    candidates = (
+        Path("/usr/share/fonts/TTF/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"),
+    )
+    for src in candidates:
+        if src.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            print(f"[font] Bundled {src} -> {dst}")
+            return dst
+    print("[warn] DejaVuSans.ttf not found on host; install ttf-dejavu so HLE font service can load.", file=sys.stderr)
+    return None
+
+
+def pack_shader_cache(spv_dir: Path, pack_path: Path) -> int:
+    """Pack all <16-hex>.spv files in *spv_dir* into a sorted EOWS v1 single-file pack."""
+    entries: list[tuple[int, Path, int]] = []
+    for p in spv_dir.iterdir():
+        if p.suffix != ".spv" or len(p.stem) != 16:
+            continue
+        try:
+            h = int(p.stem, 16)
+        except ValueError:
+            continue
+        sz = p.stat().st_size
+        if sz < 20 or (sz & 3) != 0:
+            continue
+        entries.append((h, p, sz))
+    entries.sort(key=lambda e: e[0])
+    if not entries:
+        return 0
+
+    pack_path.parent.mkdir(parents=True, exist_ok=True)
+    header_size = 16
+    index_size = len(entries) * 24
+    offset = header_size + index_size
+    tmp = pack_path.with_suffix(".pack.tmp")
+    with open(tmp, "wb") as out:
+        out.write(struct.pack("<4sIII", b"EOWS", 1, len(entries), 0))
+        for h, _, sz in entries:
+            out.write(struct.pack("<QQII", h, offset, sz, 0))
+            offset += sz
+        for _, p, _ in entries:
+            out.write(p.read_bytes())
+    os.replace(tmp, pack_path)
+    return len(entries)
+
+
+def prewarm_eow_shaders(
+    romfs_dir: Path,
+    build_dir: Path,
+    work_root: Path,
+    out_dir: Path,
+    jobs: int,
+) -> Path | None:
+    """Compile Maxwell -> GLSL -> SPIR-V offline on the host and pack into out_dir/shader-cache/shader-cache.pack."""
+    prewarm_src = PROJECT_ROOT / "scripts" / "eow_shader_prewarm.c"
+    if not prewarm_src.is_file():
+        return None
+    clang = shutil.which("clang")
+    if not clang:
+        print("[warn] Host 'clang' not found; skipping offline shader pre-warm.", file=sys.stderr)
+        return None
+
+    inc_dir = build_dir / "inc"
+    build_runtime_ps5.generate_eow_generated_headers(inc_dir)
+    prewarm_bin = build_dir / "eow_shader_prewarm"
+    deps = (
+        prewarm_src,
+        UPSTREAM_RUNTIME / "nvn" / "shader_prep.c",
+        UPSTREAM_RUNTIME / "nvn" / "maxwell" / "translate.c",
+        inc_dir / "shader_variants.inc",
+    )
+    need_cc = not prewarm_bin.is_file() or any(
+        d.is_file() and d.stat().st_mtime > prewarm_bin.stat().st_mtime for d in deps
+    )
+    if need_cc:
+        cmd = [
+            clang,
+            "-O2",
+            f"-I{UPSTREAM_RUNTIME}",
+            f"-I{inc_dir}",
+            str(prewarm_src),
+            str(UPSTREAM_RUNTIME / "nvn" / "shader_prep.c"),
+            str(UPSTREAM_RUNTIME / "nvn" / "maxwell" / "translate.c"),
+            "-lshaderc_shared",
+            "-lpthread",
+            "-lm",
+            "-lz",
+            "-lzstd",
+            "-o",
+            str(prewarm_bin),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            print(
+                f"[warn] Could not build host eow_shader_prewarm (install shaderc / libshaderc_shared): {res.stderr.strip()}",
+                file=sys.stderr,
+            )
+            return None
+
+    spv_work_dir = work_root / "shader-cache-spv"
+    spv_work_dir.mkdir(parents=True, exist_ok=True)
+    pack_path = out_dir / "shader-cache" / "shader-cache.pack"
+    if (
+        pack_path.is_file()
+        and pack_path.stat().st_size > 1024
+        and pack_path.stat().st_mtime >= prewarm_bin.stat().st_mtime
+        and not any(d.is_file() and d.stat().st_mtime > pack_path.stat().st_mtime for d in deps)
+    ):
+        pack_mib = pack_path.stat().st_size / (1024 * 1024)
+        print(f"[shaders] Reusing up-to-date offline shader pack: {pack_path} ({pack_mib:.1f} MiB)")
+        return pack_path
+
+    print(f"[shaders] Pre-warming SPIR-V cache offline from {romfs_dir} (-j {jobs})...")
+    t_pw = time.monotonic()
+    res = subprocess.run([str(prewarm_bin), str(romfs_dir), str(spv_work_dir), str(jobs)], check=False)
+    if res.returncode != 0:
+        print(f"[warn] eow_shader_prewarm exited with rc={res.returncode}", file=sys.stderr)
+        return None
+
+    spv_count = pack_shader_cache(spv_work_dir, pack_path)
+    if spv_count:
+        pack_mib = pack_path.stat().st_size / (1024 * 1024)
+        print(
+            f"[shaders] Packed {spv_count} pre-compiled SPIR-V shaders -> {pack_path} "
+            f"({pack_mib:.1f} MiB) in {time.monotonic() - t_pw:.1f}s"
+        )
+        return pack_path
+    return None
+
+
 def build_eow_port(
     game_dir: Path,
     mode: str = "vulkan",
@@ -1397,6 +1537,7 @@ def build_eow_port(
     jobs: int | None = None,
     force_lift: bool = False,
     storage_root: str = "/mnt/ext1",
+    skip_shader_prewarm: bool = False,
 ) -> Path:
     """End-to-end EoWRecomp PS5 build: lift 4 NSO modules -> ninja cross-compile -> static link signed FSELF."""
     t0 = time.monotonic()
@@ -1411,7 +1552,7 @@ def build_eow_port(
     if not ninja_bin:
         raise SystemExit("Missing 'ninja' build tool in PATH.")
 
-    exefs_dir, _, _, _ = discover_game_paths(game_dir.expanduser().resolve())
+    exefs_dir, base_romfs, _, _ = discover_game_paths(game_dir.expanduser().resolve())
     job_count = jobs if jobs is not None else default_jobs()
     work_root = _writable_work_root(out_dir)
     build_root = work_root / "build"
@@ -1459,6 +1600,10 @@ def build_eow_port(
         kit_data=kit_data,
         storage_root=storage_root,
     )
+    bundle_system_font(resolved_out)
+    if mode == "vulkan" and not skip_shader_prewarm and base_romfs is not None and base_romfs.is_dir():
+        prewarm_eow_shaders(base_romfs, build_dir, work_root, resolved_out, job_count)
+
     eboot_size = eboot_bin.stat().st_size
     print(
         f"[ok] Built signed PS5 FSELF ({APP_TITLE}): {eboot_bin} "
@@ -1521,6 +1666,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--jobs", type=int, default=None, help="Parallel lift/compile jobs.")
     parser.add_argument("--force-lift", action="store_true", help="Force re-running tools/gen.py and RomFS scan.")
     parser.add_argument("--skip-romfs-index", action="store_true", help="Skip RomFS scan and reuse/emit placeholder.")
+    parser.add_argument("--skip-shader-prewarm", action="store_true", help="Skip offline host Maxwell->SPIR-V shader pre-warming.")
     parser.add_argument("--pack-romfs", action=argparse.BooleanOptionalAction, default=None, help="Pack merged RomFS + ExeFS.")
     parser.add_argument("--include-dlc", action="store_true", help="Pack optional DLC into aoc-0/romfs.bin.")
     parser.add_argument("--storage", choices=SUPPORTED_STORAGE_ROOTS, default="/data", help="PS5 storage root.")
@@ -1549,6 +1695,7 @@ def main(argv: list[str] | None = None) -> int:
             jobs=args.jobs,
             force_lift=args.force_lift,
             storage_root=args.storage,
+            skip_shader_prewarm=args.skip_shader_prewarm,
         )
         return 0
     build_port(
