@@ -514,6 +514,8 @@ def run_build_pipeline(
     ]
     if jobs:
         build_cmd.extend(["--jobs", str(jobs)])
+    if not include_shaders:
+        build_cmd.append("--skip-shader-prewarm")
     _run_logged(build_cmd, cwd=sub_cwd, env=env, log_cb=log_cb)
 
     xlate_id_hex: str | None = None
