@@ -392,17 +392,20 @@ void plat_init(void) {
         snprintf(mesa_path, sizeof(mesa_path), "%s/mesa-cache", root);
         (void)mkdir(mesa_path, 0777);
         setenv("MESA_SHADER_CACHE_DIR", mesa_path, 0);
-        /* Cap concurrent RADV LLVM shader/pipeline workers so PS5 FMEM (~700 MiB free)
-         * never thrashes or stalls when entering a new area with 20+ new shaders. */
-        setenv("EOWRECOMP_SHADER_THREADS", "2", 0);
+        /* 4 background RADV pipeline workers keep new-area compilation fast without
+         * exhausting PS5 FMEM (~700 MiB free). */
+        setenv("EOWRECOMP_SHADER_THREADS", "4", 0);
         /* Redirect stdout/stderr to /dev/null unless EOWRECOMP_VERBOSE_LOG=1 is set:
          * PS5 libc's stderr flushes synchronously on every fprintf(), causing 700-1800ms
          * VFS stalls during [audren]/[shader]/[vk] log bursts. Heartbeat telemetry is
          * written cleanly every 2s to /data/eow-ps5/logs/eow.log by eow_ps5_watchdog. */
         (void)mkdir("/data/eow-ps5", 0777);
         (void)mkdir("/data/eow-ps5/logs", 0777);
-        const char *log_target = getenv("EOWRECOMP_VERBOSE_LOG")
-                                     ? "/data/eow-ps5/logs/eow.log"
+        char vflag[320];
+        snprintf(vflag, sizeof(vflag), "%s/verbose.flag", root);
+        int verbose = (getenv("EOWRECOMP_VERBOSE_LOG") != NULL) || (access(vflag, F_OK) == 0);
+        const char *log_target = verbose
+                                     ? "/data/eow-ps5/logs/verbose.log"
                                      : "/dev/null";
         if (freopen(log_target, "w", stderr) != NULL) {
             int fd = fileno(stderr);

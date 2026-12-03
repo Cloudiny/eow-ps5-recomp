@@ -36,6 +36,7 @@ extern int port_audio_push_f32(PortAudioOutStream *s, const void *buf, int len_b
 extern int port_audio_queued_bytes(PortAudioOutStream *s) __attribute__((weak));
 extern void port_audio_set_running(PortAudioOutStream *s, int running) __attribute__((weak));
 extern void port_audio_close(PortAudioOutStream *s) __attribute__((weak));
+extern bool menu_input_captured(void) __attribute__((weak));
 
 enum {
     EOW_PS5_BTN_CREATE   = 0x00000001u,
@@ -85,6 +86,19 @@ static bool eow_evq_pop(SDL_Event *ev) {
     if (ev) *ev = g_evq[g_evq_r];
     g_evq_r = (g_evq_r + 1) % EOW_EVQ_CAP;
     return true;
+}
+
+static bool eow_is_menu_combo(uint32_t raw) {
+    bool tp_opt = ((raw & EOW_PS5_BTN_TOUCHPAD) != 0u) && ((raw & EOW_PS5_BTN_OPTIONS) != 0u);
+    bool lr_opt = ((raw & EOW_PS5_BTN_L1) != 0u) && ((raw & EOW_PS5_BTN_R1) != 0u) && ((raw & EOW_PS5_BTN_OPTIONS) != 0u);
+    return tp_opt || lr_opt;
+}
+
+static uint32_t eow_mask_for_game(uint32_t raw) {
+    if (eow_is_menu_combo(raw)) {
+        raw &= ~(EOW_PS5_BTN_TOUCHPAD | EOW_PS5_BTN_OPTIONS | EOW_PS5_BTN_L1 | EOW_PS5_BTN_R1);
+    }
+    return raw;
 }
 
 static bool eow_ps5_btn_pressed(uint32_t b, SDL_GamepadButton button) {
@@ -605,11 +619,13 @@ SDL_GamepadType SDLCALL SDL_GetGamepadType(SDL_Gamepad *gamepad) {
 
 bool SDLCALL SDL_GetGamepadButton(SDL_Gamepad *gamepad, SDL_GamepadButton button) {
     if (!gamepad || !port_pad_buttons) return false;
-    uint32_t raw = port_pad_buttons(gamepad->slot);
+    if (menu_input_captured && menu_input_captured()) return false;
+    uint32_t raw = eow_mask_for_game(port_pad_buttons(gamepad->slot));
     return eow_ps5_btn_pressed(raw, button);
 }
 
 Sint16 SDLCALL SDL_GetGamepadAxis(SDL_Gamepad *gamepad, SDL_GamepadAxis axis) {
     if (!gamepad || !port_pad_axis) return 0;
+    if (menu_input_captured && menu_input_captured()) return 0;
     return (Sint16)port_pad_axis(gamepad->slot, (int)axis);
 }

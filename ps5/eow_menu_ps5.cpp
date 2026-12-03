@@ -57,6 +57,8 @@ enum {
     EOW_MENU_BTN_L3       = 0x00000002u,
     EOW_MENU_BTN_R3       = 0x00000004u,
     EOW_MENU_BTN_OPTIONS  = 0x00000008u,
+    EOW_MENU_BTN_L1       = 0x00000400u,
+    EOW_MENU_BTN_R1       = 0x00000800u,
     EOW_MENU_BTN_TOUCHPAD = 0x00100000u
 };
 
@@ -119,6 +121,7 @@ enum {
     ITEM_UPSCALER,
     ITEM_AA,
     ITEM_FPS_CAP,
+    ITEM_SHADERS,
     ITEM_HUD,
     ITEM_VOLUME,
     ITEM_REVERB,
@@ -161,6 +164,14 @@ static void adjust_item(int item, int dir) {
     case ITEM_FPS_CAP: {
         int idx = (fps_to_idx(g_settings.fps_limit) + dir + 3) % 3;
         g_settings.fps_limit = k_fps_caps[idx];
+        changed = true;
+        break;
+    }
+    case ITEM_SHADERS: {
+        static const int k_modes[3] = {SHADER_ASYNC, SHADER_SMART, SHADER_SYNC};
+        int cur = 0;
+        for (int i = 0; i < 3; i++) if (k_modes[i] == g_settings.sync_shaders) cur = i;
+        g_settings.sync_shaders = k_modes[(cur + dir + 3) % 3];
         changed = true;
         break;
     }
@@ -233,6 +244,15 @@ static void item_text(int item, const char **label, char *val, size_t vsz) {
         if (g_settings.fps_limit == 30) snprintf(val, vsz, "30 FPS");
         else if (g_settings.fps_limit == 0) snprintf(val, vsz, "%s", tr("Sin límite", "Unlimited"));
         else snprintf(val, vsz, "60 FPS");
+        break;
+    case ITEM_SHADERS:
+        *label = tr("Compilación de Pipelines", "Pipeline Compilation");
+        if (g_settings.sync_shaders == SHADER_ASYNC)
+            snprintf(val, vsz, "%s", tr("Asíncrona (Sin tirones)", "Async (No Stutter)"));
+        else if (g_settings.sync_shaders == SHADER_SMART)
+            snprintf(val, vsz, "%s", tr("Inteligente", "Smart"));
+        else
+            snprintf(val, vsz, "%s", tr("Síncrona", "Sync"));
         break;
     case ITEM_HUD:
         *label = tr("HUD de Rendimiento (L3+R3)", "Performance HUD (L3+R3)");
@@ -345,7 +365,8 @@ static void update_fps_stats(void) {
     }
 }
 
-static void draw_hud_overlay(ImDrawList *dl, float W) {
+static void draw_hud_overlay(ImDrawList *dl, float W, float H) {
+    (void)W;
     int mode = g_hud_mode.load();
     if (mode <= 0) return;
 
@@ -354,12 +375,12 @@ static void draw_hud_overlay(ImDrawList *dl, float W) {
                   : COL_WARN_AMBER;
 
     if (mode == 1) {
-        /* Compact Echoes Tri-Rod FPS Pill (top-right) */
+        /* Compact Echoes Tri-Rod FPS Pill (bottom-left, clear of hearts & buttons) */
         char buf[64];
         snprintf(buf, sizeof(buf), "%.1f FPS  |  %.1f ms", g_fps_cur, g_frame_ms);
         ImVec2 tsz = g_font_body->CalcTextSizeA(20.0f, FLT_MAX, 0.0f, buf);
         float pw = tsz.x + 56.0f, ph = 36.0f;
-        ImVec2 p0(W - pw - 24.0f, 20.0f);
+        ImVec2 p0(24.0f, H - ph - 20.0f);
         ImVec2 p1(p0.x + pw, p0.y + ph);
         dl->AddRectFilled(p0, p1, COL_NIGHT_BG, 18.0f);
         dl->AddRect(p0, p1, COL_TRI_GOLD_DIM, 18.0f, 0, 1.5f);
@@ -368,9 +389,9 @@ static void draw_hud_overlay(ImDrawList *dl, float W) {
         return;
     }
 
-    /* Full PS5 Telemetry Card */
+    /* Full PS5 Telemetry Card (bottom-left, clear of hearts & buttons) */
     float cw = 320.0f, ch = 128.0f;
-    ImVec2 p0(W - cw - 24.0f, 20.0f);
+    ImVec2 p0(24.0f, H - ch - 20.0f);
     ImVec2 p1(p0.x + cw, p0.y + ch);
     dl->AddRectFilled(p0, p1, COL_NIGHT_BG, 12.0f);
     dl->AddRect(p0, p1, COL_TRI_GOLD, 12.0f, 0, 1.8f);
@@ -392,8 +413,8 @@ static void draw_ps5_menu(ImDrawList *dl, float W, float H) {
     /* Dim backdrop */
     dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(4, 8, 18, 175));
 
-    float mw = 860.0f;
-    float mh = 760.0f;
+    float mw = 880.0f;
+    float mh = 790.0f;
     ImVec2 m0((W - mw) * 0.5f, (H - mh) * 0.5f);
     ImVec2 m1(m0.x + mw, m0.y + mh);
 
@@ -417,9 +438,9 @@ static void draw_ps5_menu(ImDrawList *dl, float W, float H) {
     dl->AddLine(ImVec2(m0.x + 28.0f, m0.y + 102.0f), ImVec2(m1.x - 28.0f, m0.y + 102.0f), COL_TRI_GOLD_DIM, 1.5f);
 
     /* Rows */
-    float y = m0.y + 118.0f;
-    float row_h = 50.0f;
-    float row_gap = 5.0f;
+    float y = m0.y + 116.0f;
+    float row_h = 47.0f;
+    float row_gap = 4.0f;
     for (int i = 0; i < ITEM_COUNT; i++) {
         bool active = (i == g_sel);
         ImVec2 r0(m0.x + 28.0f, y);
@@ -427,7 +448,7 @@ static void draw_ps5_menu(ImDrawList *dl, float W, float H) {
         dl->AddRectFilled(r0, r1, active ? COL_ROW_ACTIVE : COL_ROW_IDLE, 8.0f);
         if (active) {
             dl->AddRect(r0, r1, COL_TRI_GOLD_GLOW, 8.0f, 0, 2.0f);
-            dl->AddRectFilled(ImVec2(r0.x + 4, r0.y + 8), ImVec2(r0.x + 10, r1.y - 8), COL_ECHO_CYAN, 3.0f);
+            dl->AddRectFilled(ImVec2(r0.x + 4, r0.y + 7), ImVec2(r0.x + 10, r1.y - 7), COL_ECHO_CYAN, 3.0f);
         }
 
         const char *lbl = "";
@@ -437,9 +458,9 @@ static void draw_ps5_menu(ImDrawList *dl, float W, float H) {
         ImU32 lbl_col = (i == ITEM_EXIT_PS5) ? COL_WARN_AMBER : (active ? COL_IVORY : COL_MUTED);
         ImU32 val_col = active ? COL_TRI_GOLD_GLOW : COL_ECHO_CYAN;
 
-        dl->AddText(g_font_body, 22.0f, ImVec2(r0.x + 24.0f, r0.y + 13.0f), lbl_col, lbl);
-        ImVec2 vsz = g_font_body->CalcTextSizeA(22.0f, FLT_MAX, 0.0f, val);
-        dl->AddText(g_font_body, 22.0f, ImVec2(r1.x - vsz.x - 24.0f, r0.y + 13.0f), val_col, val);
+        dl->AddText(g_font_body, 21.0f, ImVec2(r0.x + 24.0f, r0.y + 12.0f), lbl_col, lbl);
+        ImVec2 vsz = g_font_body->CalcTextSizeA(21.0f, FLT_MAX, 0.0f, val);
+        dl->AddText(g_font_body, 21.0f, ImVec2(r1.x - vsz.x - 24.0f, r0.y + 12.0f), val_col, val);
 
         y += row_h + row_gap;
     }
@@ -447,8 +468,49 @@ static void draw_ps5_menu(ImDrawList *dl, float W, float H) {
     /* Footer controls hint */
     dl->AddLine(ImVec2(m0.x + 28.0f, m1.y - 46.0f), ImVec2(m1.x - 28.0f, m1.y - 46.0f), COL_TRI_GOLD_DIM, 1.0f);
     dl->AddText(g_font_body, 18.0f, ImVec2(m0.x + 36.0f, m1.y - 34.0f), COL_MUTED,
-                tr("D-Pad: Navegar   |   Izq/Der o X: Cambiar   |   O: Guardar y Cerrar   |   Touchpad+Options: Menú",
-                   "D-Pad: Navigate   |   Left/Right or X: Change   |   O: Save & Close   |   Touchpad+Options: Menu"));
+                tr("D-Pad: Navegar   |   Izq/Der o X: Cambiar   |   O: Guardar y Cerrar   |   L1+R1+Options: Menú",
+                   "D-Pad: Navigate   |   Left/Right or X: Change   |   O: Save & Close   |   L1+R1+Options: Menu"));
+}
+
+static void poll_ps5_combos(void) {
+    static std::atomic<int> ps5_defaults_applied{0};
+    if (!ps5_defaults_applied.exchange(1)) {
+        /* Default to Async pipeline compilation on PS5 so entering new areas stays smooth 60 FPS. */
+        const char *cfg = getenv("EOWRECOMP_SETTINGS");
+        FILE *f = cfg ? fopen(cfg, "rb") : nullptr;
+        if (f) {
+            fclose(f);
+        } else {
+            g_settings.sync_shaders = SHADER_ASYNC;
+            g_settings.prompts = PROMPTS_PLAYSTATION;
+        }
+    }
+
+    static std::atomic<int> prev_menu_combo{0};
+    static std::atomic<int> prev_hud_combo{0};
+    if (!port_pad_buttons) return;
+
+    uint32_t raw = port_pad_buttons(0);
+    int menu_combo = (((raw & EOW_MENU_BTN_L1) && (raw & EOW_MENU_BTN_R1) && (raw & EOW_MENU_BTN_OPTIONS)) ||
+                      ((raw & EOW_MENU_BTN_TOUCHPAD) && (raw & EOW_MENU_BTN_OPTIONS))) ? 1 : 0;
+    int hud_combo  = ((raw & EOW_MENU_BTN_L3) && (raw & EOW_MENU_BTN_R3)) ? 1 : 0;
+
+    if (menu_combo && !prev_menu_combo.exchange(1)) {
+        int was = g_menu_open.load();
+        g_menu_open.store(was ? 0 : 1);
+        if (was) settings_save();
+    } else if (!menu_combo) {
+        prev_menu_combo.store(0);
+    }
+
+    if (hud_combo && !prev_hud_combo.exchange(1)) {
+        int m = (g_hud_mode.load() + 1) % 3;
+        g_hud_mode.store(m);
+        g_settings.show_fps = (m > 0);
+        settings_save();
+    } else if (!hud_combo) {
+        prev_hud_combo.store(0);
+    }
 }
 
 /* ---- C Hooks called by EoWRecomp runtime ---- */
@@ -472,28 +534,7 @@ void menu_test_open(void) {
 }
 
 bool menu_handle_event(const SDL_Event *e) {
-    static bool prev_menu_combo = false;
-    static bool prev_hud_combo = false;
-
-    if (port_pad_buttons) {
-        uint32_t raw = port_pad_buttons(0);
-        bool menu_combo = ((raw & EOW_MENU_BTN_TOUCHPAD) && (raw & EOW_MENU_BTN_OPTIONS));
-        bool hud_combo  = ((raw & EOW_MENU_BTN_L3) && (raw & EOW_MENU_BTN_R3));
-        if (menu_combo && !prev_menu_combo) {
-            int was = g_menu_open.load();
-            g_menu_open.store(was ? 0 : 1);
-            if (was) settings_save();
-        }
-        if (hud_combo && !prev_hud_combo) {
-            int m = (g_hud_mode.load() + 1) % 3;
-            g_hud_mode.store(m);
-            g_settings.show_fps = (m > 0);
-            settings_save();
-        }
-        prev_menu_combo = menu_combo;
-        prev_hud_combo = hud_combo;
-    }
-
+    poll_ps5_combos();
     if (!g_menu_open.load()) return false;
     if (!e) return true;
 
@@ -543,6 +584,7 @@ bool menu_handle_event(const SDL_Event *e) {
 
 void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     update_fps_stats();
+    poll_ps5_combos();
     bool show_menu = g_menu_open.load() != 0;
     bool show_hud = g_hud_mode.load() > 0;
     if (!show_menu && !show_hud) return;
@@ -558,7 +600,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     ImGui::NewFrame();
 
     ImDrawList *dl = ImGui::GetForegroundDrawList();
-    if (show_hud) draw_hud_overlay(dl, (float)target_w);
+    if (show_hud) draw_hud_overlay(dl, (float)target_w, (float)target_h);
     if (show_menu) draw_ps5_menu(dl, (float)target_w, (float)target_h);
 
     ImGui::Render();
