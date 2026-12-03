@@ -429,7 +429,7 @@ def patch_pictogram_bffnt(src_bffnt: Path, dst_bffnt: Path) -> int:
     wb, hb = sw // 4, sh // 4
     row_bytes = wb * 16
     width_gobs = (row_bytes + 63) // 64
-    bh_log2 = 4  # 1024x1024 -> 256 block rows -> 32 GOB rows -> capped at log2=4
+    bh_log2 = 0  # Pictogram.bffnt BNTX sheets use block_height_log2=0 (verified 2048/2048 bottom margin)
     sheet_stride = (sw // 4) * (sh // 4) * 16  # 0x100000 per 1024x1024 BC7 sheet
     per_sheet = cols * rows
     cell_step_x = cw + 1
