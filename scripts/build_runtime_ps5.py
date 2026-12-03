@@ -407,10 +407,32 @@ def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
         if rel == "services/fs.c":
             patched = (
                 "#include <stdint.h>\n"
+                '#include "../settings.h"\n'
+                "extern const char *port_ps5_data_root(void);\n"
                 "extern int port_ps5_mem_back_range(uint64_t addr, uint64_t size, int writable);\n"
                 + patched.replace(
+                    "static bool mod_romfs_override(const char *path, char *host, size_t n) {\n"
+                    "    (void)path, (void)host, (void)n;\n"
+                    "    return false;\n"
+                    "}",
+                    "static bool mod_romfs_override(const char *path, char *host, size_t n) {\n"
+                    "    if (!path || !host || n < 32 || g_settings.prompts == PROMPTS_NINTENDO) return false;\n"
+                    "    const char *root = port_ps5_data_root();\n"
+                    "    if (!root || !*root) return false;\n"
+                    "    while (*path == '/') path++;\n"
+                    '    snprintf(host, n, "%s/romfs-patches-ps/%s", root, path);\n'
+                    "    struct stat _sb;\n"
+                    "    return stat(host, &_sb) == 0 && S_ISREG(_sb.st_mode);\n"
+                    "}",
+                )
+                .replace(
                     "#ifdef _WIN32  // no d_type",
                     "#if defined(_WIN32) || defined(PORT_PS5)  // PS5 exFAT may return DT_UNKNOWN",
+                )
+                .replace(
+                    "                r = in < ov[i].size ? pread(ov[i].fd, dst + done, n < ov[i].size - in ? n : ov[i].size - in, (off_t)in) : 0;",
+                    "                if (dst && n) (void)port_ps5_mem_back_range((uint64_t)(uintptr_t)(dst + done), (uint64_t)n, 1);\n"
+                    "                r = in < ov[i].size ? pread(ov[i].fd, dst + done, n < ov[i].size - in ? n : ov[i].size - in, (off_t)in) : 0;",
                 )
                 .replace(
                     "    return pread(fd, dst, n, off);",
