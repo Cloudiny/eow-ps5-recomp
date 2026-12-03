@@ -1484,6 +1484,8 @@ def _build_qt_classes() -> Any:
                         dry_run=dry_run,
                         progress_cb=lambda m: emit(50, m),
                     )
+                game_txt = self.game_edit.text().strip()
+                loose_game = Path(game_txt).expanduser() if game_txt and Path(game_txt).expanduser().is_dir() else None
                 return deploy_full_title(
                     host,
                     int(self.port_spin.value()),
@@ -1492,6 +1494,7 @@ def _build_qt_classes() -> Any:
                     prompts_dir=prompts_dir,
                     prompts_layout=layout,
                     shader_cache_dir=shaders_dir,
+                    game_dir=loose_game,
                     force=self.chk_force.isChecked(),
                     dry_run=dry_run,
                     progress_cb=lambda m: emit(50, m),
@@ -1618,6 +1621,7 @@ def _build_qt_classes() -> Any:
                             prompts_dir=resolved_prompts_dir,
                             prompts_layout=layout,
                             shader_cache_dir=resolved_shaders_dir,
+                            game_dir=effective_game,
                             force=self.chk_force.isChecked(),
                             dry_run=self.chk_dry_run.isChecked(),
                             progress_cb=lambda m: emit(95, m),
