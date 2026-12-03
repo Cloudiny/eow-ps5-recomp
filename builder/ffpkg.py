@@ -142,18 +142,25 @@ def build_ffpkg(
 
         n_ex = _link_or_copy_tree(game_dir / "exefs", stage_dir / "game" / "exefs")
 
-        resolved_romfs_bin = (
-            Path(romfs_bin)
-            if romfs_bin is not None
-            else (
-                (title_dir / "game" / "romfs" / "romfs.bin")
-                if (title_dir / "game" / "romfs" / "romfs.bin").is_file()
-                else (game_dir / "romfs" / "romfs.bin")
-            )
-        )
-        if resolved_romfs_bin.is_file():
-            _link_or_copy(resolved_romfs_bin, stage_dir / "game" / "romfs" / "romfs.bin")
-            romfs_desc = f"packed romfs.bin ({resolved_romfs_bin.stat().st_size / (1024**3):.2f} GiB)"
+        eow_romfs_bin: Path | None = None
+        if romfs_bin is not None and Path(romfs_bin).is_file():
+            eow_romfs_bin = Path(romfs_bin)
+        else:
+            for cand in (
+                title_dir / "romfs.bin",
+                game_dir / "romfs.bin",
+                title_dir / "game" / "romfs.bin",
+                title_dir / "game" / "romfs" / "romfs.bin",
+                game_dir / "romfs" / "romfs.bin",
+            ):
+                if cand.is_file():
+                    eow_romfs_bin = cand
+                    break
+
+        if eow_romfs_bin is not None:
+            # EoWRecomp services/fs.c opens "<game_root>/romfs.bin" (/app0/game/romfs.bin).
+            _link_or_copy(eow_romfs_bin, stage_dir / "game" / "romfs.bin")
+            romfs_desc = f"packed romfs.bin ({eow_romfs_bin.stat().st_size / (1024**3):.2f} GiB)"
         elif (game_dir / "romfs").is_dir():
             n_rm = _link_or_copy_tree(game_dir / "romfs", stage_dir / "game" / "romfs")
             romfs_desc = f"loose romfs ({n_rm} files)"

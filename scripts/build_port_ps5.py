@@ -1534,6 +1534,71 @@ def prewarm_eow_shaders(
     return None
 
 
+def build_eow_romfs_bin(romfs_dir: Path, build_dir: Path, out_dir: Path) -> Path | None:
+    """Build Nintendo Switch RomFS image (out_dir/romfs.bin) from loose romfs/ using upstream romfs_build.c."""
+    out_bin = out_dir / "romfs.bin"
+    if out_bin.is_file() and out_bin.stat().st_size > 1024 * 1024:
+        print(f"[romfs] Reusing existing {out_bin} ({out_bin.stat().st_size / (1024**3):.2f} GiB)")
+        return out_bin
+
+    # If user already has romfs.bin next to romfs/, link/copy it directly.
+    sibling_bin = romfs_dir.parent / "romfs.bin"
+    if sibling_bin.is_file() and sibling_bin.stat().st_size > 1024 * 1024:
+        out_bin.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(sibling_bin, out_bin)
+        except OSError:
+            shutil.copy2(sibling_bin, out_bin)
+        print(f"[romfs] Staged existing {sibling_bin} -> {out_bin} ({out_bin.stat().st_size / (1024**3):.2f} GiB)")
+        return out_bin
+
+    romfs_build_c = UPSTREAM_RUNTIME / "romfs_build.c"
+    if not romfs_build_c.is_file():
+        return None
+    clang = shutil.which("clang") or shutil.which("cc")
+    if not clang:
+        raise RuntimeError("Host C compiler ('clang' or 'cc') is required to build romfs.bin")
+
+    tool_c = build_dir / "eow_romfs_pack_main.c"
+    tool_bin = build_dir / "eow_romfs_pack"
+    if not tool_bin.is_file() or romfs_build_c.stat().st_mtime > tool_bin.stat().st_mtime:
+        tool_c.parent.mkdir(parents=True, exist_ok=True)
+        tool_c.write_text(
+            '#include <stdio.h>\n'
+            '#include "romfs_build.h"\n'
+            'int main(int argc, char **argv) {\n'
+            '    if (argc < 3) return 2;\n'
+            '    char why[512] = {0};\n'
+            '    if (!romfs_build(argv[1], argv[2], NULL, why, sizeof(why))) {\n'
+            '        fprintf(stderr, "romfs_build failed: %s\\n", why);\n'
+            '        return 1;\n'
+            '    }\n'
+            '    return 0;\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        res = subprocess.run(
+            [clang, "-O2", f"-I{UPSTREAM_RUNTIME}", str(tool_c), str(romfs_build_c), "-o", str(tool_bin)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"Failed to compile host eow_romfs_pack: {res.stderr}")
+
+    print(f"[romfs] Packing loose {romfs_dir} -> {out_bin} ...")
+    t0 = time.monotonic()
+    tmp_bin = out_dir / "romfs.bin.tmp"
+    tmp_bin.unlink(missing_ok=True)
+    res = subprocess.run([str(tool_bin), str(romfs_dir), str(tmp_bin)], check=False)
+    if res.returncode != 0 or not tmp_bin.is_file():
+        tmp_bin.unlink(missing_ok=True)
+        raise RuntimeError(f"eow_romfs_pack failed (rc={res.returncode})")
+    os.replace(tmp_bin, out_bin)
+    print(f"[romfs] Packed {out_bin} ({out_bin.stat().st_size / (1024**3):.2f} GiB) in {time.monotonic() - t0:.1f}s")
+    return out_bin
+
+
 def build_eow_port(
     game_dir: Path,
     mode: str = "vulkan",
@@ -1606,6 +1671,7 @@ def build_eow_port(
     )
     bundle_system_font(resolved_out)
     if mode == "vulkan" and base_romfs is not None and base_romfs.is_dir():
+        build_eow_romfs_bin(base_romfs, build_dir, resolved_out)
         ps_keep = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "Keep.arc"
         ps_main = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "GameMain.arc"
         ps_pic = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "Pictogram.bffnt"

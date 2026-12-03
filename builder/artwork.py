@@ -347,32 +347,8 @@ def compose_custom_artwork(out_dir: Path, options: ArtworkOptions) -> dict[str, 
 
     written: dict[str, Path] = {}
     for filename, (width, height) in ARTWORK_SPECS.items():
-        if filename == "icon0.png" and logo_im is not None and cover_im is not None:
-            # Dedicated logo tile: center logo cleanly on a deep indigo gradient so
-            # cover art that already embeds a title logo never produces a double logo.
-            canvas = Image.new("RGBA", (width, height), (14, 24, 58, 255))
-            px = canvas.load()
-            cx, cy = width / 2.0, height / 2.0
-            max_r = (cx * cx + cy * cy) ** 0.5
-            for y in range(height):
-                for x in range(width):
-                    r = min(1.0, (((x - cx) ** 2 + (y - cy) ** 2) ** 0.5) / max_r)
-                    px[x, y] = (
-                        int(30 * (1.0 - r) + 10 * r),
-                        int(52 * (1.0 - r) + 16 * r),
-                        int(112 * (1.0 - r) + 42 * r),
-                        255,
-                    )
-            _overlay_logo(
-                canvas,
-                logo_im,
-                scale_frac=options.logo_scale,
-                offset_x=options.logo_offset_x,
-                offset_y=0.0 if options.logo_offset_y == 0.30 else options.logo_offset_y,
-                add_bottom_vignette=False,
-            )
-        elif cover_im is not None:
-            # On square icon0.png (cover-only), frame slightly tighter around center focal subject.
+        if cover_im is not None:
+            # On square icon0.png, frame slightly tighter around center focal subject.
             eff_zoom = options.cover_zoom * (1.06 if filename == "icon0.png" else 1.0)
             canvas = _fit_cover_image(
                 cover_im,
@@ -383,30 +359,32 @@ def compose_custom_artwork(out_dir: Path, options: ArtworkOptions) -> dict[str, 
                 offset_x=options.cover_offset_x,
                 offset_y=options.cover_offset_y,
             )
-            # When both cover + logo are supplied, pic0/pic1 stay clean full-bleed cover backgrounds.
         else:
             canvas = Image.open(io.BytesIO(_render_with_pillow(width, height, filename))).convert("RGBA")
-            if logo_im is not None:
-                if filename == "icon0.png":
-                    _overlay_logo(
-                        canvas,
-                        logo_im,
-                        scale_frac=options.logo_scale,
-                        offset_x=options.logo_offset_x,
-                        offset_y=options.logo_offset_y,
-                        add_bottom_vignette=True,
-                    )
-                elif filename == "pic0.png":
-                    pic_ox = options.logo_offset_x if options.logo_offset_x != 0.0 else -0.26
-                    pic_oy = options.logo_offset_y if options.logo_offset_y != 0.30 else 0.28
-                    _overlay_logo(
-                        canvas,
-                        logo_im,
-                        scale_frac=max(0.24, min(0.65, options.logo_scale * 0.50)),
-                        offset_x=pic_ox,
-                        offset_y=pic_oy,
-                        add_bottom_vignette=True,
-                    )
+
+        if logo_im is not None:
+            if filename == "icon0.png":
+                _overlay_logo(
+                    canvas,
+                    logo_im,
+                    scale_frac=options.logo_scale,
+                    offset_x=options.logo_offset_x,
+                    offset_y=options.logo_offset_y,
+                    add_bottom_vignette=True,
+                )
+            elif filename == "pic0.png":
+                # 16:9 hero banner: place logo cleanly in lower-left / adjusted offset.
+                pic_ox = options.logo_offset_x if options.logo_offset_x != 0.0 else -0.26
+                pic_oy = options.logo_offset_y if options.logo_offset_y != 0.30 else 0.28
+                _overlay_logo(
+                    canvas,
+                    logo_im,
+                    scale_frac=max(0.24, min(0.65, options.logo_scale * 0.50)),
+                    offset_x=pic_ox,
+                    offset_y=pic_oy,
+                    add_bottom_vignette=True,
+                )
+            # pic1.png stays clean full-bleed cover background without overlapping text.
 
         buf = io.BytesIO()
         canvas.save(buf, format="PNG", optimize=True)
