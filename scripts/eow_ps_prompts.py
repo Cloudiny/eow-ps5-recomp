@@ -429,16 +429,16 @@ def patch_pictogram_bffnt(src_bffnt: Path, dst_bffnt: Path) -> int:
     wb, hb = sw // 4, sh // 4
     row_bytes = wb * 16
     width_gobs = (row_bytes + 63) // 64
-    bh_log2 = 0  # Pictogram.bffnt BNTX sheets use block_height_log2=0 (verified 2048/2048 bottom margin)
+    bh_log2 = 4  # 1024x1024 BC7 array (256 block rows -> 32 GOB rows -> Tegra bh_log2=4)
     sheet_stride = (sw // 4) * (sh // 4) * 16  # 0x100000 per 1024x1024 BC7 sheet
     per_sheet = cols * rows
     cell_step_x = cw + 1
     cell_step_y = ch + 1
 
-    # Pre-render 80x80 DualSense icons (centered inside 105x98 cell)
+    # Pre-render 80x80 DualSense icons (flipped vertically because Pictogram.bffnt sheets are stored bottom-up)
     icons: dict[str, Image.Image] = {}
     for kind in set(PICTOGRAM_CODEPOINTS.values()):
-        icons[kind] = render_ps_button(kind, (255, 255, 255, 255), size=80)
+        icons[kind] = render_ps_button(kind, (255, 255, 255, 255), size=80).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
 
     patched = 0
     for code, kind in PICTOGRAM_CODEPOINTS.items():
@@ -450,10 +450,10 @@ def patch_pictogram_bffnt(src_bffnt: Path, dst_bffnt: Path) -> int:
             continue
         rem = g % per_sheet
         row, col = rem // cols, rem % cols
-        # Compute 4-pixel-aligned inner cell box so we never touch neighboring glyphs
+        # Pictogram.bffnt sheets are stored bottom-up (y_tex = sh - y_top), aligned to 4x4 BC7 blocks
         x0 = col * cell_step_x + 1
-        y0 = row * cell_step_y + 1
         x1 = x0 + cw
+        y0 = sh - (row + 1) * cell_step_y + 1
         y1 = y0 + ch
         bx0 = (x0 + 3) // 4
         by0 = (y0 + 3) // 4
