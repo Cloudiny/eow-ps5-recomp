@@ -259,13 +259,139 @@ def generate_eow_generated_headers(inc_dir: Path) -> str:
             if patched != txt:
                 write_if_changed(inc_dir / hdr_rel, patched)
 
-    # 4. Compute SHADER_TRANSLATOR_ID
+    # 4. Precompile all Vulkan built-in shaders (present, clear, FSR1 easu/rcas, SMAA 1x)
+    #    offline into ps5_builtin_spv.inc so switching resolution/upscaler/AA on PS5 never
+    #    calls shaderc at runtime.
+    generate_ps5_builtin_spv_header(inc_dir)
+
+    # 5. Compute SHADER_TRANSLATOR_ID
     h = hashlib.sha256()
     for rel in ("nvn/maxwell/translate.c", "nvn/maxwell/shader.h"):
         p = UPSTREAM_RUNTIME / rel
         if p.is_file():
             h.update(p.read_bytes())
     return h.hexdigest()[:12]
+
+
+def generate_ps5_builtin_spv_header(inc_dir: Path) -> None:
+    """Compile all upstream shaders.c built-in GLSL shaders offline into ps5_builtin_spv.inc."""
+    import hashlib
+    shaders_c = UPSTREAM_RUNTIME / "nvn" / "vulkan" / "shaders.c"
+    out_inc = inc_dir / "ps5_builtin_spv.inc"
+    stamp = inc_dir / ".ps5_builtin_spv.sha256"
+    if not shaders_c.is_file():
+        return
+    src_text = shaders_c.read_text(encoding="utf-8")
+    src_hash = hashlib.sha256(src_text.encode("utf-8")).hexdigest()
+    if out_inc.is_file() and stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == src_hash:
+        return
+
+    clang = shutil.which("clang") or shutil.which("gcc")
+    if not clang:
+        write_if_changed(out_inc, "static const uint32_t *eow_ps5_builtin_spv_lookup(const char *n, size_t *b){(void)n;(void)b;return 0;}\n")
+        return
+
+    s_idx = src_text.find("static const char *builtin_src(")
+    e_idx = src_text.find("VkShaderModule vk_builtin_shader(", s_idx)
+    if s_idx < 0 or e_idx < 0:
+        write_if_changed(out_inc, "static const uint32_t *eow_ps5_builtin_spv_lookup(const char *n, size_t *b){(void)n;(void)b;return 0;}\n")
+        return
+
+    builtin_body = src_text[s_idx:e_idx]
+    gen_c = inc_dir / "_gen_builtin_spv.c"
+    gen_bin = inc_dir / "_gen_builtin_spv"
+    gen_src = f"""#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <shaderc/shaderc.h>
+#define STAGE_VERTEX 0
+#define STAGE_FRAGMENT 4
+{builtin_body}
+int main(void) {{
+    const char *names[64];
+    int nn = 0;
+    names[nn++] = "present.vert";
+    names[nn++] = "present.frag";
+    names[nn++] = "post.vert";
+    names[nn++] = "smaa_edge.frag";
+    names[nn++] = "smaa_weight.frag";
+    names[nn++] = "smaa_blend.frag";
+    names[nn++] = "easu.frag";
+    names[nn++] = "rcas.frag";
+    names[nn++] = "clear.vert";
+    names[nn++] = "clear.frag.none";
+    static char clear_names[24][24];
+    const char kinds[3] = {{'f', 'i', 'u'}};
+    int ci = 0;
+    for (int k = 0; k < 3; k++) {{
+        for (int idx = 0; idx < 8; idx++) {{
+            snprintf(clear_names[ci], sizeof clear_names[ci], "clear.frag.%c%d", kinds[k], idx);
+            names[nn++] = clear_names[ci++];
+        }}
+    }}
+    shaderc_compiler_t comp = shaderc_compiler_initialize();
+    shaderc_compile_options_t opt = shaderc_compile_options_initialize();
+    shaderc_compile_options_set_target_env(opt, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
+    shaderc_compile_options_set_optimization_level(opt, shaderc_optimization_level_performance);
+    printf("/* Auto-generated precompiled PS5 Vulkan built-in SPIR-V shaders */\\n");
+    for (int i = 0; i < nn; i++) {{
+        int stage = 0;
+        const char *glsl = builtin_src(names[i], &stage);
+        if (!glsl) {{ fprintf(stderr, "missing builtin_src(%s)\\n", names[i]); return 1; }}
+        shaderc_shader_kind kind = (stage == STAGE_VERTEX) ? shaderc_vertex_shader : shaderc_fragment_shader;
+        shaderc_compilation_result_t r = shaderc_compile_into_spv(comp, glsl, strlen(glsl), kind, names[i], "main", opt);
+        if (shaderc_result_get_compilation_status(r) != shaderc_compilation_status_success) {{
+            fprintf(stderr, "compile failed for %s: %s\\n", names[i], shaderc_result_get_error_message(r));
+            return 1;
+        }}
+        size_t len = shaderc_result_get_length(r);
+        const uint32_t *w = (const uint32_t *)shaderc_result_get_bytes(r);
+        printf("static const uint32_t g_ps5_spv_%d[%zu] = {{", i, len / 4);
+        for (size_t j = 0; j < len / 4; j++) {{
+            if ((j & 7u) == 0u) printf("\\n  ");
+            printf("0x%08xu,", w[j]);
+        }}
+        printf("\\n}};\\n");
+        shaderc_result_release(r);
+    }}
+    printf("static const uint32_t *eow_ps5_builtin_spv_lookup(const char *name, size_t *out_bytes) {{\\n");
+    for (int i = 0; i < nn; i++) {{
+        printf("  if (!strcmp(name, \\"%s\\")) {{ *out_bytes = sizeof(g_ps5_spv_%d); return g_ps5_spv_%d; }}\\n", names[i], i, i);
+    }}
+    printf("  return NULL;\\n}}\\n");
+    shaderc_compile_options_release(opt);
+    shaderc_compiler_release(comp);
+    return 0;
+}}
+"""
+    gen_c.write_text(gen_src, encoding="utf-8")
+    smaa_c = UPSTREAM_RUNTIME / "nvn" / "smaa_data.c"
+    smaa_inc = UPSTREAM_ROOT / "third_party" / "smaa"
+    res = subprocess.run(
+        [
+            clang,
+            "-O2",
+            f"-I{inc_dir}",
+            f"-I{smaa_inc}",
+            f"-I{smaa_inc / 'Textures'}",
+            str(gen_c),
+            str(smaa_c),
+            "-lshaderc_shared",
+            "-o",
+            str(gen_bin),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"Failed to build builtin SPIR-V generator: {res.stderr}")
+    run = subprocess.run([str(gen_bin)], capture_output=True, text=True)
+    if run.returncode != 0:
+        raise RuntimeError(f"Failed to generate ps5_builtin_spv.inc: {run.stderr}")
+    write_if_changed(out_inc, run.stdout)
+    stamp.write_text(src_hash + "\n", encoding="utf-8")
+    print(f"[shaders] Precompiled 34 Vulkan built-in SPIR-V shaders (present/clear/FSR1/SMAA) -> {out_inc}")
 
 
 def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
@@ -318,6 +444,8 @@ def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
             patched = (
                 "#include <stddef.h>\n"
                 "#include <stdint.h>\n"
+                "#include <string.h>\n"
+                '#include "ps5_builtin_spv.inc"\n'
                 "extern const char *port_ps5_data_root(void);\n"
                 "extern uint32_t *eow_ps5_shader_pack_load(uint64_t hash, size_t *nwords);\n"
                 + patched.replace(
@@ -333,6 +461,19 @@ def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
                 ).replace(
                     'mkdir("cache", 0755); mkdir("cache/spirv", 0755);',
                     'char _sc_dir[320]; snprintf(_sc_dir, sizeof _sc_dir, "%s/shader-cache", port_ps5_data_root()); mkdir(_sc_dir, 0777);',
+                ).replace(
+                    "    int stage = 0;\n    const char *src = builtin_src(name, &stage);",
+                    "    size_t _spv_bytes = 0;\n"
+                    "    const uint32_t *_spv = eow_ps5_builtin_spv_lookup(name, &_spv_bytes);\n"
+                    "    if (_spv && _spv_bytes) {\n"
+                    "        VkShaderModuleCreateInfo _ci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = _spv_bytes, .pCode = _spv};\n"
+                    "        VkShaderModule _m = VK_NULL_HANDLE;\n"
+                    "        if (vkCreateShaderModule(g_vk.dev, &_ci, NULL, &_m) == VK_SUCCESS && _m) {\n"
+                    '            if (n < 64) { snprintf(cache[n].name, sizeof cache[n].name, "%s", name); cache[n++].m = _m; }\n'
+                    "            return _m;\n"
+                    "        }\n"
+                    "    }\n"
+                    "    int stage = 0;\n    const char *src = builtin_src(name, &stage);",
                 )
             )
         if rel == "kernel.c":
