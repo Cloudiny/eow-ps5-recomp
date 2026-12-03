@@ -279,9 +279,28 @@ def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
             "#if defined(_WIN32) || defined(__linux__) || defined(PORT_PS5)",
         )
         if rel == "services/fs.c":
-            patched = patched.replace(
-                "#ifdef _WIN32  // no d_type",
-                "#if defined(_WIN32) || defined(PORT_PS5)  // PS5 exFAT may return DT_UNKNOWN",
+            patched = (
+                "#include <stdint.h>\n"
+                "extern int port_ps5_mem_back_range(uint64_t addr, uint64_t size, int writable);\n"
+                + patched.replace(
+                    "#ifdef _WIN32  // no d_type",
+                    "#if defined(_WIN32) || defined(PORT_PS5)  // PS5 exFAT may return DT_UNKNOWN",
+                )
+                .replace(
+                    "    return pread(fd, dst, n, off);",
+                    "    if (dst && n) (void)port_ps5_mem_back_range((uint64_t)(uintptr_t)dst, (uint64_t)n, 1);\n"
+                    "    return pread(fd, dst, n, off);",
+                )
+                .replace(
+                    "        ssize_t n = pread(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, off);",
+                    "        if (b->addr && size > 0) (void)port_ps5_mem_back_range(b->addr, (uint64_t)size, 1);\n"
+                    "        ssize_t n = pread(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, off);",
+                )
+                .replace(
+                    "        if (pwrite(f->fd, (void *)(uintptr_t)a->addr, (size_t)size, off) < 0) resp->result = errno_result();",
+                    "        if (a->addr && size > 0) (void)port_ps5_mem_back_range(a->addr, (uint64_t)size, 0);\n"
+                    "        if (pwrite(f->fd, (void *)(uintptr_t)a->addr, (size_t)size, off) < 0) resp->result = errno_result();",
+                )
             )
         if rel == "hle/vi.c":
             patched = patched.replace(
