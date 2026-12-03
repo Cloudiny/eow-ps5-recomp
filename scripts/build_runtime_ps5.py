@@ -418,10 +418,13 @@ def stage_ps5_branded_source(src: Path, rel: str, stage_dir: Path) -> Path:
                     "static bool mod_romfs_override(const char *path, char *host, size_t n) {\n"
                     "    if (!path || !host || n < 32 || g_settings.prompts == PROMPTS_NINTENDO) return false;\n"
                     "    const char *root = port_ps5_data_root();\n"
-                    "    if (!root || !*root) return false;\n"
                     "    while (*path == '/') path++;\n"
-                    '    snprintf(host, n, "%s/romfs-patches-ps/%s", root, path);\n'
                     "    struct stat _sb;\n"
+                    "    if (root && *root) {\n"
+                    '        snprintf(host, n, "%s/romfs-patches-ps/%s", root, path);\n'
+                    "        if (stat(host, &_sb) == 0 && S_ISREG(_sb.st_mode)) return true;\n"
+                    "    }\n"
+                    '    snprintf(host, n, "/app0/romfs-patches-ps/%s", path);\n'
                     "    return stat(host, &_sb) == 0 && S_ISREG(_sb.st_mode);\n"
                     "}",
                 )

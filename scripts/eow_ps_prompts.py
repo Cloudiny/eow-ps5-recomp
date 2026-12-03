@@ -482,8 +482,16 @@ def patch_pictogram_bffnt(src_bffnt: Path, dst_bffnt: Path) -> int:
     return patched
 
 
-def generate_eow_ps_prompts(romfs_dir: Path, out_dir: Path) -> list[Path]:
+def generate_eow_ps_prompts(romfs_dir: Path, out_dir: Path, layout: str = "western") -> list[Path]:
     """Generate patched Keep.arc, GameMain.arc, and Pictogram.bffnt with DualSense icons."""
+    (void_layout := layout)
+    romfs_root = Path(romfs_dir)
+    if not (romfs_root / "region_common").is_dir() and (romfs_root / "romfs" / "region_common").is_dir():
+        romfs_root = romfs_root / "romfs"
+
+    out_path = Path(out_dir)
+    patch_root = out_path if out_path.name.startswith("romfs-patches-ps") else (out_path / "romfs-patches-ps")
+
     encoded: dict[str, bytes] = {}
     for tname, (kind, color) in BUTTON_SPECS.items():
         img = render_ps_button(kind, color, size=48)
@@ -491,17 +499,17 @@ def generate_eow_ps_prompts(romfs_dir: Path, out_dir: Path) -> list[Path]:
 
     written: list[Path] = []
     for rel in ("region_common/ui/Keep.arc", "region_common/ui/GameMain.arc"):
-        src = romfs_dir / rel
+        src = romfs_root / rel
         if not src.is_file():
             continue
-        dst = out_dir / "romfs-patches-ps" / rel
+        dst = patch_root / rel
         count = patch_ui_arc(src, dst, encoded)
         print(f"[ps-prompts] Patched {count} DualSense button icons in {rel} -> {dst}")
         written.append(dst)
 
-    pic_src = romfs_dir / "region_common" / "ui" / "Pictogram.bffnt"
+    pic_src = romfs_root / "region_common" / "ui" / "Pictogram.bffnt"
     if pic_src.is_file():
-        pic_dst = out_dir / "romfs-patches-ps" / "region_common" / "ui" / "Pictogram.bffnt"
+        pic_dst = patch_root / "region_common" / "ui" / "Pictogram.bffnt"
         pcount = patch_pictogram_bffnt(pic_src, pic_dst)
         print(f"[ps-prompts] Patched {pcount} DualSense inline glyphs in region_common/ui/Pictogram.bffnt -> {pic_dst}")
         written.append(pic_dst)
@@ -510,10 +518,11 @@ def generate_eow_ps_prompts(romfs_dir: Path, out_dir: Path) -> list[Path]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Generate PlayStation DualSense button prompts for EoW PS5")
-    ap.add_argument("--romfs-dir", required=True, help="Path to user's extracted romfs directory")
-    ap.add_argument("--out-dir", required=True, help="Output bundle directory (writes romfs-patches-ps/)")
+    ap.add_argument("--romfs-dir", required=True, help="Path to user's extracted romfs (or game_dir containing romfs/)")
+    ap.add_argument("--out-dir", required=True, help="Output bundle or romfs-patches-ps directory")
+    ap.add_argument("--layout", choices=("western", "nintendo"), default="western", help="Prompt layout label")
     args = ap.parse_args()
-    written = generate_eow_ps_prompts(Path(args.romfs_dir), Path(args.out_dir))
+    written = generate_eow_ps_prompts(Path(args.romfs_dir), Path(args.out_dir), layout=args.layout)
     if not written:
         print("[ps-prompts] Warning: no UI archives found in romfs-dir", file=sys.stderr)
         return 1

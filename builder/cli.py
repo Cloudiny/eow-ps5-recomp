@@ -31,6 +31,7 @@ from builder import (
 )
 from builder.artwork import ArtworkOptions, generate_port_artwork
 from builder.bc7_dds import generate_ps5_home_dds
+from builder.ffpkg import build_ffpkg
 from builder.ftp_deploy import (
     DATA_ROOT_MARKER_NAME,
     DEFAULT_PROMPTS_DIR,
@@ -566,10 +567,15 @@ def run_build_pipeline(
         ini_cmd.extend(["--xlate-id", xlate_id_hex])
     _run_logged(ini_cmd, cwd=sub_cwd, env=env, log_cb=log_cb)
 
+    res_height = {"1920x1080": "1080", "2560x1440": "1440", "3840x2160": "2160"}.get(res, "1080")
+    (title_dir / "ps5_output_res.txt").write_text(f"{res_height}\n", encoding="utf-8")
+
     generate_port_artwork(title_dir / "sce_sys", options=artwork_options)
     generate_ps5_home_dds(title_dir / "sce_sys", options=artwork_options)
 
-    prompts_script = PROJECT_ROOT / "scripts" / "ps_prompts.py"
+    prompts_script = PROJECT_ROOT / "scripts" / "eow_ps_prompts.py"
+    if not prompts_script.is_file():
+        prompts_script = PROJECT_ROOT / "scripts" / "ps_prompts.py"
     if include_prompts and prompts_script.is_file():
         prompts_cmd = [
             sys.executable,
@@ -609,14 +615,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--title-dir", type=Path, default=None, help=f"Staged {TITLE_ID} output directory.")
     parser.add_argument("--prompts-dir", type=Path, default=None, help="PlayStation prompt overlay directory.")
     parser.add_argument("--shaders-dir", type=Path, default=None, help="Prepared PS5 shader cache directory.")
-    parser.add_argument("--res", choices=("1920x1080", "2560x1440", "3840x2160"), default="2560x1440")
+    parser.add_argument("--res", choices=("1920x1080", "2560x1440", "3840x2160"), default="1920x1080")
     parser.add_argument("--hz", type=int, choices=(60, 120), default=60)
-    parser.add_argument("--frame-gen", choices=("off", "fsr3"), default="fsr3")
+    parser.add_argument("--frame-gen", choices=("off", "fsr3"), default="off")
     parser.add_argument("--storage", choices=SUPPORTED_STORAGE_ROOTS, default="/data")
     parser.add_argument("--jobs", type=int, default=None, help="Parallel compile jobs for --build.")
     parser.add_argument("--cover-image", type=Path, default=None, help="Optional user-supplied cover image.")
     parser.add_argument("--logo-image", type=Path, default=None, help="Optional user-supplied transparent logo image.")
     parser.add_argument("--generate-artwork", action="store_true", help="Generate/update sce_sys artwork without rebuilding eboot.")
+    parser.add_argument("--build-ffpkg", action="store_true", help=f"Pack all-in-one ShadowMountPlus {TITLE_ID}.ffpkg (UFS2).")
+    parser.add_argument("--ffpkg-out", type=Path, default=None, help=f"Output .ffpkg path (default: <title-dir>/../{TITLE_ID}.ffpkg).")
     return parser
 
 
@@ -698,6 +706,34 @@ def main(argv: list[str] | None = None) -> int:
             log_cb=print,
         )
         print(f"{t['build_done']} {eboot}")
+
+    if args.build_ffpkg:
+        ran_action = True
+        env_game = env_get("GAME_DIR")
+        ffpkg_game = args.game_file or args.game_dir or (Path(env_game) if env_game else None)
+        if ffpkg_game is None:
+            print(t["need_game_dir"], file=sys.stderr)
+            return 2
+        effective_ffpkg_game = ffpkg_game
+        if ffpkg_game.is_file() or not _has_exefs(ffpkg_game):
+            sub_cwd = (title_dir / ".work") if using_custom_title else writable_work_root()
+            extract_work = (sub_cwd / "extracted-dumps") if using_custom_title else (title_dir.parent / "extracted-dumps")
+            effective_ffpkg_game = resolve_game_source(
+                ffpkg_game,
+                work_dir=extract_work,
+                upstream_root=resolve_upstream_root(),
+                keys_path=args.keys,
+                log_cb=print,
+            )
+        ffpkg_path = build_ffpkg(
+            title_dir,
+            game_dir=effective_ffpkg_game,
+            shader_cache_dir=shaders_dir if args.include_shaders else None,
+            prompts_dir=prompts_dir if args.include_prompts else None,
+            out_ffpkg=args.ffpkg_out,
+            progress_cb=print,
+        )
+        print(f"[ok] .ffpkg ready: {ffpkg_path}")
 
     if args.deploy_ftp is not None or args.dry_run:
         ran_action = True
