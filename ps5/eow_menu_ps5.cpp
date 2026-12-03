@@ -481,7 +481,7 @@ static void poll_ps5_combos(void) {
         if (f) {
             fclose(f);
         } else {
-            g_settings.sync_shaders = SHADER_ASYNC;
+            g_settings.sync_shaders = SHADER_SMART;
             g_settings.prompts = PROMPTS_PLAYSTATION;
         }
     }
