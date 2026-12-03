@@ -83,6 +83,7 @@ pip install -r requirements.txt
 - `Pillow>=10.0` (Artwork compositor & DualSense button prompt rendering)
 - `pytest>=8.0` (Unit test suite)
 - `zstandard>=0.22` & `lz4>=4.0` (Archive/RomFS decompression)
+- `unicorn>=2.0` & `capstone>=5.0` (ARM64 static lifting via `third_party/upstream/tools/gen.py`; bundled inside the AppImage automatically)
 
 ### 3. External PS5 Homebrew SDK (`third_party/ps5-sdk`)
 
