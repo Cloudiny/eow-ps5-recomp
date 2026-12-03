@@ -13,12 +13,12 @@ else
     python3 "$ROOT_DIR/scripts/setup_ps5_sdk.py" --verify-only
 fi
 
-echo "[2/4] Checking Python dependencies (PyQt6, Pillow, pytest)..."
+echo "[2/4] Checking Python dependencies (PyQt6, Pillow, pytest, unicorn, capstone)..."
 PYTHON_BIN="python3"
-if ! python3 -c "import PyQt6, PIL, pytest" >/dev/null 2>&1; then
+if ! python3 -c "import PyQt6, PIL, pytest, unicorn, capstone" >/dev/null 2>&1; then
     VENV_DIR="$ROOT_DIR/.venv"
     if [ ! -x "$VENV_DIR/bin/python" ]; then
-        python3 -m venv "$VENV_DIR"
+        python3 -m venv --system-site-packages "$VENV_DIR"
     fi
     "$VENV_DIR/bin/pip" install --upgrade pip >/dev/null
     "$VENV_DIR/bin/pip" install -r "$ROOT_DIR/requirements.txt"

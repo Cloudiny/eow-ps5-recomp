@@ -128,7 +128,7 @@ set -euo pipefail
 APPDIR="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
 SHARE_ROOT="$APPDIR/usr/share/{share_dirname}"
 
-export PYTHONPATH="$SHARE_ROOT${{PYTHONPATH:+:$PYTHONPATH}}"
+export PYTHONPATH="$SHARE_ROOT:$SHARE_ROOT/pydeps${{PYTHONPATH:+:$PYTHONPATH}}"
 export PYTHONSAFEPATH=1
 export PYTHONDONTWRITEBYTECODE=1
 export {ENV_PREFIX}_APPIMAGE_ROOT="$SHARE_ROOT"
@@ -212,6 +212,21 @@ def stage_appdir(
     shutil.copy2(PROJECT_ROOT / "LICENSE", share_root / "LICENSE")
     shutil.copy2(PROJECT_ROOT / "README.md", share_root / "README.md")
 
+    # Bundle ctypes-based lifting dependencies (unicorn, capstone) so gen.py works
+    # out-of-the-box inside the AppImage on any Linux x86_64 host Python.
+    pydeps_dst = share_root / "pydeps"
+    for pkg_name in ("unicorn", "capstone"):
+        try:
+            mod = __import__(pkg_name)
+            mod_file = getattr(mod, "__file__", None)
+            if mod_file:
+                pkg_src = Path(mod_file).resolve().parent
+                if pkg_src.is_dir():
+                    pydeps_dst.mkdir(parents=True, exist_ok=True)
+                    _copy_clean_tree(pkg_src, pydeps_dst / pkg_name)
+        except ImportError:
+            pass
+
     if bundle_runtime_lib:
         runtime_a = PROJECT_ROOT / "build" / RUNTIME_LIB_NAME
         if runtime_a.is_file():
@@ -270,10 +285,13 @@ def build_appimage(
     stage_appdir(appdir, bundle_sdk=bundle_sdk, bundle_xlate=bundle_xlate, bundle_runtime_lib=bundle_runtime_lib)
     tool = find_appimagetool()
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_out = out_path.with_suffix(".AppImage.tmp")
+    tmp_out.unlink(missing_ok=True)
     env = os.environ.copy()
     env.setdefault("ARCH", "x86_64")
-    subprocess.run([str(tool), "--no-appstream", str(appdir), str(out_path)], env=env, check=True)
-    out_path.chmod(0o755)
+    subprocess.run([str(tool), "--no-appstream", str(appdir), str(tmp_out)], env=env, check=True)
+    tmp_out.chmod(0o755)
+    os.replace(tmp_out, out_path)
     sha_hex = _file_sha256(out_path)
     Path(f"{out_path}.sha256").write_text(f"{sha_hex}  {out_path.name}\n", encoding="utf-8")
     return out_path
