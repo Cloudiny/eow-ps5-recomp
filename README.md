@@ -41,6 +41,15 @@ Native PlayStation 5 (Fat / Slim / Pro) static recompilation port of ***The Lege
 
 ---
 
+> [!TIP]
+> ### 💙 Enjoying the port?
+>
+> If you've gotten some enjoyment out of this project, voluntary tips are always appreciated. Every bit helps support ongoing open-source PS5 homebrew and porting work — thank you!
+>
+> [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/Cloudiny)
+
+---
+
 ## Required Software (Linux `x86_64`)
 
 ### 1. System Packages
