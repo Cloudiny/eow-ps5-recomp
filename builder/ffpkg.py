@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -32,6 +33,8 @@ def _link_or_copy(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     if dst.exists():
         dst.unlink()
+    if src.is_symlink():
+        src = src.resolve(strict=True)
     try:
         os.link(src, dst)
     except OSError:
@@ -41,6 +44,13 @@ def _link_or_copy(src: Path, dst: Path) -> None:
 def _link_or_copy_tree(src_dir: Path, dst_dir: Path) -> int:
     count = 0
     for item in sorted(src_dir.rglob("*")):
+        if item.is_symlink():
+            try:
+                item.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise FileNotFoundError(
+                    f"Unresolvable symbolic link: {item}"
+                ) from exc
         if not item.is_file():
             continue
         rel = item.relative_to(src_dir)
@@ -102,12 +112,9 @@ def build_ffpkg(
     if not (game_dir / "exefs").is_dir():
         raise FileNotFoundError(f"Game directory must contain exefs/: {game_dir}")
 
-    stage_dir = out_path.parent / f".{out_path.stem}_ffpkg_stage"
-    if stage_dir.exists():
-        shutil.rmtree(stage_dir)
-    stage_dir.mkdir(parents=True, exist_ok=True)
-
-    try:
+    with tempfile.TemporaryDirectory(dir=out_path.parent, prefix=".ffpkg-") as work:
+        stage_dir = Path(work) / "app0"
+        stage_dir.mkdir(parents=True, exist_ok=True)
         log(f"[ffpkg] Staging all-in-one /app0 tree -> {stage_dir} ...")
         _link_or_copy(title_dir / "eboot.bin", stage_dir / "eboot.bin")
         _link_or_copy(title_dir / "sce_module" / "libc.prx", stage_dir / "sce_module" / "libc.prx")
@@ -158,6 +165,8 @@ def build_ffpkg(
                     break
 
         if eow_romfs_bin is not None:
+            if eow_romfs_bin.stat().st_size == 0:
+                raise ValueError(f"Empty RomFS image: {eow_romfs_bin}")
             # EoWRecomp services/fs.c opens "<game_root>/romfs.bin" (/app0/game/romfs.bin).
             _link_or_copy(eow_romfs_bin, stage_dir / "game" / "romfs.bin")
             romfs_desc = f"packed romfs.bin ({eow_romfs_bin.stat().st_size / (1024**3):.2f} GiB)"
@@ -205,8 +214,7 @@ def build_ffpkg(
             log(f"[ffpkg] Bundled RomFS overlay mods/ ({n_mods} files, DualSense prompts)")
 
         log(f"[ffpkg] Staged exefs ({n_ex} files) + {romfs_desc}. Packing UFS2 image {out_path.name} ...")
-        tmp_out = out_path.with_suffix(".ffpkg.tmp")
-        tmp_out.unlink(missing_ok=True)
+        tmp_out = Path(work) / "image.ffpkg"
         subprocess.run(
             [
                 dotnet,
@@ -238,12 +246,8 @@ def build_ffpkg(
             check=False,
         )
         if fsck.returncode != 0 or "is clean" not in fsck.stdout:
-            tmp_out.unlink(missing_ok=True)
             raise RuntimeError(f"UFS2 integrity check failed (rc={fsck.returncode}):\n{fsck.stdout}\n{fsck.stderr}")
         tmp_out.replace(out_path)
         size_gb = out_path.stat().st_size / (1024**3)
         log(f"[ok] All-in-one ShadowMountPlus .ffpkg ready & verified clean: {out_path} ({size_gb:.2f} GiB)")
         return out_path
-    finally:
-        if stage_dir.exists():
-            shutil.rmtree(stage_dir, ignore_errors=True)

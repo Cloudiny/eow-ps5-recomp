@@ -7,7 +7,9 @@ from __future__ import annotations
 import ftplib
 import posixpath
 import tempfile
+import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -60,9 +62,35 @@ ALWAYS_UPLOAD_NAMES: frozenset[str] = frozenset(
         DATA_ROOT_MARKER_NAME,
         "param.json",
         "manifest.tsv",
+        "pipeline_seed.tsv",
+        "ps5_output_res.txt",
     }
 )
 SIZE_SKIP_MIN_BYTES = 65536  # 64 KiB
+
+TITLE_ARTWORK_PATHS: frozenset[str] = frozenset(
+    f"{root}/homebrew/{TITLE_ID}/sce_sys/{name}"
+    for root in SUPPORTED_STORAGE_ROOTS
+    for name in ("icon0.png", "pic0.dds", "pic1.dds")
+)
+RUNTIME_BUILD_PATHS: frozenset[str] = frozenset(
+    f"{root}/homebrew/{TITLE_ID}/eboot.bin" for root in SUPPORTED_STORAGE_ROOTS
+)
+STAGED_UPLOAD_PATHS: frozenset[str] = frozenset(
+    f"{root}/{DATA_SLUG}/{member}"
+    for root in SUPPORTED_STORAGE_ROOTS
+    for member in ("game/romfs.bin", "game/romfs/romfs.bin", "shader-cache/shader-cache.pack")
+)
+
+
+def _always_upload(remote_path: str) -> bool:
+    """Return True for fixed-size BC7 artwork, rebuilt binaries, and mutable metadata."""
+    return (
+        remote_path in TITLE_ARTWORK_PATHS
+        or remote_path in RUNTIME_BUILD_PATHS
+        or remote_path in STAGED_UPLOAD_PATHS
+        or posixpath.basename(remote_path) in ALWAYS_UPLOAD_NAMES
+    )
 
 
 def normalize_storage_root(storage_root: str | None) -> str:
@@ -183,7 +211,7 @@ def should_skip_by_size(
         return False
     if local_size <= SIZE_SKIP_MIN_BYTES:
         return False
-    if posixpath.basename(remote_path) in ALWAYS_UPLOAD_NAMES:
+    if _always_upload(remote_path):
         return False
     return remote_size == local_size
 
@@ -390,15 +418,22 @@ class PortFullFtpDeployer:
         self.chmod_777(safe)
         return safe
 
-    def upload_atomic(self, local_path: Path, remote_path: str) -> str:
-        """Upload via `<remote>.tmp` and atomic FTP rename (`RNFR`/`RNTO`)."""
+    def upload_atomic(self, local_path: Path, remote_path: str, blocksize: int = 512 * 1024) -> str:
+        """Upload via unique `<remote>.<uuid>.part`, verify SIZE, and rename atomically (`RNFR`/`RNTO`)."""
         safe = _assert_writable_remote(remote_path)
-        tmp_remote = _assert_writable_remote(f"{safe}.tmp")
+        tmp_remote = _assert_writable_remote(f"{safe}.{uuid.uuid4().hex}.part")
         ftp = self._require_ftp()
-        with local_path.open("rb") as fp:
-            ftp.storbinary(f"STOR {tmp_remote}", fp)
-        ftp.rename(tmp_remote, safe)
-        self.chmod_777(safe)
+        try:
+            self.upload_file(local_path, tmp_remote, blocksize=blocksize)
+            received = self.size_if_exists(tmp_remote)
+            if received is not None and received != local_path.stat().st_size:
+                raise OSError(f"FTP transfer size mismatch: {safe}")
+            ftp.rename(tmp_remote, safe)
+            self.chmod_777(safe)
+        except BaseException:
+            with suppress(*ftplib.all_errors):
+                self.delete_quiet(tmp_remote)
+            raise
         return safe
 
     def close(self) -> None:
@@ -706,8 +741,11 @@ def deploy_full_title(
 
             for local_path, remote_path in plan:
                 local_size = local_path.stat().st_size
-                basename = posixpath.basename(remote_path)
-                if not force and local_size > SIZE_SKIP_MIN_BYTES and basename not in ALWAYS_UPLOAD_NAMES:
+                if remote_path in STAGED_UPLOAD_PATHS:
+                    _log(f"upload atomic ({local_size:,} B): {remote_path}")
+                    uploaded.append(deployer.upload_atomic(local_path, remote_path, blocksize=1024 * 1024))
+                    continue
+                if not force and local_size > SIZE_SKIP_MIN_BYTES and not _always_upload(remote_path):
                     remote_size = deployer.size_if_exists(remote_path)
                     if should_skip_by_size(remote_path, local_size, remote_size, force=force):
                         skipped.append(remote_path)

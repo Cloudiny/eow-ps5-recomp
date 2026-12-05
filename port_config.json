@@ -3,6 +3,7 @@
   "title": "The Legend of Zelda: Echoes of Wisdom",
   "app_name": "PS5EowBuilder",
   "title_id": "PPSA99203",
+  "github_repo": "Cloudiny/eow-ps5-recomp",
   "upstream_repo": "EoWRecomp",
   "data_slug": "eow-ps5",
   "ini_name": "eowrecomp.ini",
