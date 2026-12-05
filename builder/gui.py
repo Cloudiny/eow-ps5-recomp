@@ -46,6 +46,7 @@ from builder.ftp_deploy import (
     storage_paths,
 )
 from builder.game_source import resolve_game_source
+from builder.progress_detail import detail_from_message
 
 # Decrypted-only extensions allowed in the Builder GUI (no .xci/.nsp, no prod.keys)
 DECRYPTED_FILE_FILTER = "Decrypted Game (*.nup *.nx *.zip *.7z *.tar *.tar.gz *.tgz *.tar.xz)"
@@ -734,6 +735,7 @@ def _build_qt_classes() -> Any:
             resolved_lang = lang if (lang in UI_STRINGS) else _load_saved_lang("en")
             self._lang = resolved_lang
             self._worker: TaskWorker | None = None
+            self._task_result_pending = False
             self._ps5_connected = False
             self._storage_root = "/mnt/ext1"
             self._nav_buttons: list[QPushButton] = []
@@ -1375,7 +1377,13 @@ def _build_qt_classes() -> Any:
             self.log_box.appendPlainText(msg)
 
         def _is_busy(self) -> bool:
-            return self._worker is not None and self._worker.isRunning()
+            return self._task_result_pending or (self._worker is not None and self._worker.isRunning())
+
+        def closeEvent(self, event: Any) -> None:  # noqa: N802
+            if self._is_busy():
+                event.ignore()
+                return
+            super().closeEvent(event)
 
         def _set_busy(self, busy: bool, label: str = "") -> None:
             for b in (
@@ -1391,14 +1399,28 @@ def _build_qt_classes() -> Any:
                 b.setEnabled(not busy)
             self.stack.setEnabled(not busy)
             if busy:
+                self.progress_bar.setRange(0, 100)
                 self.progress_bar.setValue(0)
                 self.progress_bar.setFormat(f"%p% · {label}" if label else "%p%")
                 self.progress_bar.show()
             else:
+                self.progress_bar.setRange(0, 100)
                 self.progress_bar.hide()
 
         def _on_progress(self, pct: int, msg: str) -> None:
-            self.progress_bar.setValue(max(0, min(100, pct)))
+            detail = detail_from_message(msg) if msg else None
+            if detail is not None:
+                done, total, desc = detail
+                if total <= 0:
+                    self.progress_bar.setRange(0, 0)
+                    self.progress_bar.setFormat(desc)
+                else:
+                    self.progress_bar.setRange(0, 100)
+                    self.progress_bar.setValue(int(max(0, min(100, (done * 100) // total))))
+                    self.progress_bar.setFormat(f"%p% · {desc}")
+            else:
+                self.progress_bar.setRange(0, 100)
+                self.progress_bar.setValue(max(0, min(100, pct)))
             if msg:
                 self._log(msg)
 
@@ -1470,7 +1492,13 @@ def _build_qt_classes() -> Any:
                 if (title_dir / "shader-cache" / "shader-cache.pack").is_file()
                 else default_shaders_dir()
             )
+            port = int(self.port_spin.value())
+            force = self.chk_force.isChecked()
+            storage_root = self._storage_root
+            game_txt = self.game_edit.text().strip()
+            loose_game = Path(game_txt).expanduser() if game_txt and Path(game_txt).expanduser().is_dir() else None
             use_ffpkg = self.chk_ffpkg.isChecked()
+            self._task_result_pending = True
             self._set_busy(True, label="FTP Deploy...")
 
             def _do_deploy(emit: Callable[[int, str], None]) -> Any:
@@ -1478,24 +1506,22 @@ def _build_qt_classes() -> Any:
                     ffpkg_path = title_dir.parent / f"{TITLE_ID}.ffpkg"
                     return deploy_ffpkg(
                         host,
-                        int(self.port_spin.value()),
+                        port,
                         ffpkg_path,
-                        storage_root=self._storage_root,
+                        storage_root=storage_root,
                         dry_run=dry_run,
                         progress_cb=lambda m: emit(50, m),
                     )
-                game_txt = self.game_edit.text().strip()
-                loose_game = Path(game_txt).expanduser() if game_txt and Path(game_txt).expanduser().is_dir() else None
                 return deploy_full_title(
                     host,
-                    int(self.port_spin.value()),
+                    port,
                     title_dir,
-                    storage_root=self._storage_root,
+                    storage_root=storage_root,
                     prompts_dir=prompts_dir,
                     prompts_layout=layout,
                     shader_cache_dir=shaders_dir,
                     game_dir=loose_game,
-                    force=self.chk_force.isChecked(),
+                    force=force,
                     dry_run=dry_run,
                     progress_cb=lambda m: emit(50, m),
                 )
@@ -1507,6 +1533,7 @@ def _build_qt_classes() -> Any:
             self._worker.start()
 
         def _on_deploy_done(self, res: Any) -> None:
+            self._task_result_pending = False
             self._set_busy(False)
             self._log(
                 f"[ok] FTP deploy complete: {len(res.uploaded)} uploaded, {len(res.skipped)} skipped "
@@ -1540,18 +1567,24 @@ def _build_qt_classes() -> Any:
             layout = str(self.layout_combo.currentData() or "western")
             use_ffpkg = self.chk_ffpkg.isChecked()
             include_shaders = self.chk_pretranslate.isChecked()
+            host = self.ip_edit.text().strip()
+            port = int(self.port_spin.value())
+            dry_run = self.chk_dry_run.isChecked()
+            force = self.chk_force.isChecked()
+            storage_root = self._storage_root
             artwork_opts = ArtworkOptions(cover_image=Path(cover_txt), logo_image=Path(logo_txt))
+            self._task_result_pending = True
             self._set_busy(True, label="PS5 Build...")
 
             def _do_build(emit: Callable[[int, str], None]) -> Any:
-                emit(10, f"[build] Building {TITLE_ID} ({res} @ {hz}Hz, storage={self._storage_root})...")
+                emit(10, f"[build] Building {TITLE_ID} ({res} @ {hz}Hz, storage={storage_root})...")
                 run_build_pipeline(
                     game_dir=game_source,
                     title_dir=title_dir,
                     res=res,
                     hz=hz,
                     frame_gen="off",
-                    storage_root=self._storage_root,
+                    storage_root=storage_root,
                     include_prompts=True,
                     prompts_layout=layout,
                     include_shaders=include_shaders,
@@ -1602,28 +1635,28 @@ def _build_qt_classes() -> Any:
                     ffpkg_out = None
 
                 if deploy_after:
-                    emit(90, f"[ftp] Deploying to PS5 ({self._storage_root})...")
+                    emit(90, f"[ftp] Deploying to PS5 ({storage_root})...")
                     if use_ffpkg and ffpkg_out is not None:
                         deploy_ffpkg(
-                            self.ip_edit.text().strip(),
-                            int(self.port_spin.value()),
+                            host,
+                            port,
                             ffpkg_out,
-                            storage_root=self._storage_root,
-                            dry_run=self.chk_dry_run.isChecked(),
+                            storage_root=storage_root,
+                            dry_run=dry_run,
                             progress_cb=lambda m: emit(95, m),
                         )
                     else:
                         deploy_full_title(
-                            self.ip_edit.text().strip(),
-                            int(self.port_spin.value()),
+                            host,
+                            port,
                             title_dir,
-                            storage_root=self._storage_root,
+                            storage_root=storage_root,
                             prompts_dir=resolved_prompts_dir,
                             prompts_layout=layout,
                             shader_cache_dir=resolved_shaders_dir,
                             game_dir=effective_game,
-                            force=self.chk_force.isChecked(),
-                            dry_run=self.chk_dry_run.isChecked(),
+                            force=force,
+                            dry_run=dry_run,
                             progress_cb=lambda m: emit(95, m),
                         )
                 emit(100, "[ok] Pipeline complete!")
@@ -1636,11 +1669,14 @@ def _build_qt_classes() -> Any:
             self._worker.start()
 
         def _on_build_done(self, _res: Any) -> None:
+            self._task_result_pending = False
+            self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(100)
             self._set_busy(False)
             self._log("[ok] PS5 build pipeline finished cleanly!")
 
         def _on_task_failed(self, err: str) -> None:
+            self._task_result_pending = False
             self._set_busy(False)
             self._log(f"[err] {err}")
 

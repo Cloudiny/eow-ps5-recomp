@@ -398,6 +398,6 @@ def generate_ps5_home_dds(
         bg_logo = Image.open(src_logo).convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
 
     written: dict[str, Path] = {}
-    written["pic0.dds"] = encode_rgba_to_bc7_dds(bg_clean.tobytes(), w, h, sce_sys_dir / "pic0.dds")
-    written["pic1.dds"] = encode_rgba_to_bc7_dds(bg_logo.tobytes(), w, h, sce_sys_dir / "pic1.dds")
+    written["pic0.dds"] = encode_rgba_to_bc7_dds(bg_logo.tobytes(), w, h, sce_sys_dir / "pic0.dds")
+    written["pic1.dds"] = encode_rgba_to_bc7_dds(bg_clean.tobytes(), w, h, sce_sys_dir / "pic1.dds")
     return written
