@@ -163,7 +163,27 @@ Output:
 
 ---
 
-## Using the Builder (AppImage or Source)
+## Using the Builder (AppImage, Windows WSL2, or Source)
+
+### Windows 10/11 Setup & Usage (WSL2 / Offline Windows Builder)
+
+#### Prerequisites (Windows 10 2004+ or Windows 11 64-bit)
+1. Enable **WSL2** (one-time setup):
+   - Open **PowerShell as Administrator** and run:
+     ```powershell
+     wsl --install --no-distribution
+     ```
+   - Reboot Windows if prompted, then verify `wsl --status` reports Default Version `2`.
+2. Ensure hardware virtualization (Intel VT-x / AMD-V) is enabled in BIOS/UEFI.
+
+#### Using the Offline Windows Release ZIP (when published)
+1. Download the complete **`PS5EowBuilder-v<version>-windows-x64.zip`** release archive (verify its `.sha256` with `certutil -hashfile <file>.zip SHA256`).
+2. **Extract the entire ZIP** to a short local path (e.g., `C:\PS5EowBuilder\`) — do **not** run `PS5EowBuilder.exe` from inside the ZIP preview.
+3. Launch **`PS5EowBuilder.exe`**. On first **Verify Kit** or **Build PS5**, it automatically imports its own private WSL2 environment (`PS5EowBuilder-v2` under `%LOCALAPPDATA%`) and unpacks the bundled `ps5-kit-v1` SDK without touching any personal Ubuntu/Docker WSL distros.
+4. **Troubleshooting:** If you see `The offline WSL filesystem is missing. Extract the complete release ZIP.`, verify you extracted all folders (`PS5EowBuilder.exe`, `runtime/`, `project/` including `wsl-rootfs.tar`). For `0x80370102` errors, enable VT-x/AMD-V in BIOS and run `wsl --update` as Administrator.
+
+#### Running on Windows via WSL2 Ubuntu (Source / AppImage)
+- Alternatively, install Ubuntu 24.04 in WSL2 (`wsl --install -d Ubuntu-24.04`), follow the Linux steps above inside WSL2, and run `python3 -m builder.gui` or `python3 -m builder.cli` (WSLg displays the GUI natively on Windows 11).
 
 ### Launch Desktop GUI (Bilingual EN/ES)
 
