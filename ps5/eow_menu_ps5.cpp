@@ -498,6 +498,11 @@ static void draw_ps5_menu(ImDrawList *dl, float W, float H) {
     dl->AddText(g_font_body, 18.0f, ImVec2(m0.x + 92.0f, m0.y + 66.0f), COL_ECHO_CYAN,
                 tr("PlayStation 5 Native Port  |  RADV NAVI21  |  100% Offline",
                    "PlayStation 5 Native Port  |  RADV NAVI21  |  100% Offline"));
+    {
+        const char *attr = "github.com/Cloudiny";
+        ImVec2 asz = g_font_body->CalcTextSizeA(16.0f, FLT_MAX, 0.0f, attr);
+        dl->AddText(g_font_body, 16.0f, ImVec2(m1.x - asz.x - 32.0f, m0.y + 68.0f), COL_MUTED, attr);
+    }
 
     /* Gold divider */
     dl->AddLine(ImVec2(m0.x + 28.0f, m0.y + 102.0f), ImVec2(m1.x - 28.0f, m0.y + 102.0f), COL_TRI_GOLD_DIM, 1.5f);
@@ -653,12 +658,51 @@ bool menu_handle_event(const SDL_Event *e) {
     return e->type == SDL_EVENT_GAMEPAD_BUTTON_UP;
 }
 
+static ImU32 scale_alpha(ImU32 col, float a) {
+    if (a <= 0.0f) return col & 0x00FFFFFFu;
+    if (a >= 1.0f) return col;
+    uint32_t orig_a = (col >> 24) & 0xFFu;
+    uint32_t new_a = (uint32_t)((float)orig_a * a);
+    if (new_a > 255u) new_a = 255u;
+    return (col & 0x00FFFFFFu) | (new_a << 24);
+}
+
+static bool g_boot_toast_done = false;
+static uint64_t g_boot_toast_start_ns = 0;
+
+static float boot_toast_alpha(void) {
+    if (g_boot_toast_done) return 0.0f;
+    uint64_t now = plat_now_ns();
+    if (g_boot_toast_start_ns == 0) g_boot_toast_start_ns = now;
+    double elapsed = (double)(now - g_boot_toast_start_ns) / 1e9;
+    if (elapsed >= 4.5) {
+        g_boot_toast_done = true;
+        return 0.0f;
+    }
+    if (elapsed <= 3.5) return 1.0f;
+    return (float)(4.5 - elapsed);
+}
+
+static void draw_boot_toast(ImDrawList *dl, float W, float H, float alpha) {
+    const char *text = "PS5 PORT // GITHUB.COM/CLOUDINY";
+    ImVec2 tsz = g_font_body->CalcTextSizeA(17.0f, FLT_MAX, 0.0f, text);
+    float pw = tsz.x + 32.0f;
+    float ph = 32.0f;
+    ImVec2 p0(W - pw - 24.0f, H - ph - 20.0f);
+    ImVec2 p1(p0.x + pw, p0.y + ph);
+    dl->AddRectFilled(p0, p1, scale_alpha(COL_NIGHT_BG, alpha), 8.0f);
+    dl->AddRect(p0, p1, scale_alpha(COL_TRI_GOLD_DIM, alpha), 8.0f, 0, 1.2f);
+    dl->AddText(g_font_body, 17.0f, ImVec2(p0.x + 16.0f, p0.y + 7.0f), scale_alpha(COL_MUTED, alpha), text);
+}
+
 void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     update_fps_stats();
     poll_ps5_combos();
     bool show_menu = g_menu_open.load() != 0;
     bool show_hud = g_hud_mode.load() > 0;
-    if (!show_menu && !show_hud) return;
+    float toast_a = boot_toast_alpha();
+    bool show_toast = toast_a > 0.001f;
+    if (!show_menu && !show_hud && !show_toast) return;
     if (!cmd || target_w == 0 || target_h == 0) return;
     if (!ensure_imgui_init()) return;
 
@@ -675,6 +719,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     if (show_hud) draw_hud_overlay(dl, logical_w, logical_h, target_w, target_h);
+    if (show_toast && !show_menu) draw_boot_toast(dl, logical_w, logical_h, toast_a);
     if (show_menu) draw_ps5_menu(dl, logical_w, logical_h);
 
     ImGui::Render();
