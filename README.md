@@ -233,8 +233,8 @@ python3 scripts/build_port_ps5.py --runtime-link-check --mode vulkan
 
 ---
 
-## License & Credits
+## Licensing & Attribution
 
-- Licensed under **`GPL-3.0-or-later`** ([LICENSE](LICENSE) · [CREDITS.md](CREDITS.md)).
-- Upstream open-source static recompiler & NVN/Vulkan runtime: [`patrickksmdev/EoWRecomp`](https://github.com/patrickksmdev/EoWRecomp) (MIT), [`Nycolazs/EoWRecomp`](https://github.com/Nycolazs/EoWRecomp), and [`peiikai/LASRecomp`](https://github.com/peiikai/LASRecomp).
+- PS5 platform layer, in-game overlay, Desktop Builder GUI, and packaging scripts are licensed under **`GPL-3.0-or-later`** ([LICENSE](LICENSE)) with **GPLv3 Section 7(b) Author Attribution** ([NOTICE](NOTICE)): the brief PS5 startup boot toast (`PS5 PORT // GITHUB.COM/CLOUDINY`), the in-game PS5 Settings menu credit (`github.com/Cloudiny`), and Builder repository attribution are designated as *Appropriate Legal Notices* and must be preserved in redistributed or modified builds.
+- Upstream open-source static recompiler & NVN/Vulkan runtime: [`patrickksmdev/EoWRecomp`](https://github.com/patrickksmdev/EoWRecomp) (MIT), [`Nycolazs/EoWRecomp`](https://github.com/Nycolazs/EoWRecomp), and [`peiikai/LASRecomp`](https://github.com/peiikai/LASRecomp); see [CREDITS.md](CREDITS.md).
 - All-in-one UFS2 `.ffpkg` packaging powered by BSD-2-Clause `UFS2Tool` (`tools/ufs2tool/`).
