@@ -48,6 +48,11 @@ from builder.ftp_deploy import (
 from builder.game_source import resolve_game_source
 from builder.progress_detail import detail_from_message
 
+try:
+    from builder import wsl_backend
+except Exception:  # noqa: BLE001
+    wsl_backend = None  # type: ignore[assignment]
+
 # Decrypted-only extensions allowed in the Builder GUI (no .xci/.nsp, no prod.keys)
 DECRYPTED_FILE_FILTER = "Decrypted Game (*.nup *.nx *.zip *.7z *.tar *.tar.gz *.tgz *.tar.xz)"
 FORBIDDEN_ENCRYPTED_EXTS = (".xci", ".nsp")
@@ -1455,14 +1460,48 @@ def _build_qt_classes() -> Any:
                 logo_image=Path(logo_txt) if logo_txt and Path(logo_txt).is_file() else None,
             )
             try:
-                generate_port_artwork(sce_sys, options=opts)
-                generate_ps5_home_dds(sce_sys, options=opts)
+                if os.name == "nt" and wsl_backend is not None:
+                    wsl_backend.generate_artwork(
+                        title_dir=title_dir,
+                        cover_image=opts.cover_image,
+                        logo_image=opts.logo_image,
+                        fit_mode=opts.fit_mode,
+                        cover_zoom=opts.cover_zoom,
+                        cover_offset_x=opts.cover_offset_x,
+                        cover_offset_y=opts.cover_offset_y,
+                        logo_scale=opts.logo_scale,
+                        logo_offset_x=opts.logo_offset_x,
+                        logo_offset_y=opts.logo_offset_y,
+                        progress_cb=lambda _pct, msg: self._log(msg),
+                    )
+                else:
+                    generate_port_artwork(sce_sys, options=opts)
+                    generate_ps5_home_dds(sce_sys, options=opts)
                 self._log(f"[ok] Applied 512x512 icon0.png + 4K BC7 pic0/pic1.dds -> {sce_sys}")
             except Exception as exc:  # noqa: BLE001
                 self._log(f"[err] Artwork failed: {exc}")
 
         def _on_verify(self) -> None:
             if self._is_busy():
+                return
+            if os.name == "nt" and wsl_backend is not None:
+                self._task_result_pending = True
+                self._set_busy(True, label="Checking WSL2...")
+
+                def _do_verify(emit: Callable[[int, str], None]) -> Any:
+                    return wsl_backend.collect_readiness(progress_cb=emit)
+
+                def _on_verify_done(info: Any) -> None:
+                    self._task_result_pending = False
+                    self._set_busy(False)
+                    report, _ = format_check_report(info, lang=self._lang)
+                    self._log(report)
+
+                self._worker = TaskWorker(_do_verify)
+                self._worker.progress.connect(self._on_progress)
+                self._worker.finished_ok.connect(_on_verify_done)
+                self._worker.failed.connect(self._on_task_failed)
+                self._worker.start()
                 return
             report, _ = format_check_report(collect_readiness(), lang=self._lang)
             self._log(report)
@@ -1578,61 +1617,95 @@ def _build_qt_classes() -> Any:
 
             def _do_build(emit: Callable[[int, str], None]) -> Any:
                 emit(10, f"[build] Building {TITLE_ID} ({res} @ {hz}Hz, storage={storage_root})...")
-                run_build_pipeline(
-                    game_dir=game_source,
-                    title_dir=title_dir,
-                    res=res,
-                    hz=hz,
-                    frame_gen="off",
-                    storage_root=storage_root,
-                    include_prompts=True,
-                    prompts_layout=layout,
-                    include_shaders=include_shaders,
-                    artwork_options=artwork_opts,
-                    keys_path=None,
-                    log_cb=lambda m: emit(50, m),
-                )
-                effective_game = game_source
-                if effective_game.is_file() or not (effective_game / "exefs").is_dir():
-                    effective_game = resolve_game_source(
-                        effective_game,
-                        work_dir=title_dir.parent / "extracted-dumps",
-                        upstream_root=resolve_upstream_root(),
-                        keys_path=None,
-                        log_cb=lambda m: emit(65, m),
+                if os.name == "nt" and wsl_backend is not None:
+                    ffpkg_target = (title_dir.parent / f"{TITLE_ID}.ffpkg") if use_ffpkg else None
+                    built_path = wsl_backend.run_wsl_build(
+                        game_dir=game_source,
+                        title_dir=title_dir,
+                        res=res,
+                        hz=hz,
+                        frame_gen="off",
+                        storage_root=storage_root,
+                        include_prompts=True,
+                        prompts_layout=layout,
+                        include_shaders=include_shaders,
+                        cover_image=artwork_opts.cover_image,
+                        logo_image=artwork_opts.logo_image,
+                        fit_mode=artwork_opts.fit_mode,
+                        cover_zoom=artwork_opts.cover_zoom,
+                        cover_offset_x=artwork_opts.cover_offset_x,
+                        cover_offset_y=artwork_opts.cover_offset_y,
+                        logo_scale=artwork_opts.logo_scale,
+                        logo_offset_x=artwork_opts.logo_offset_x,
+                        logo_offset_y=artwork_opts.logo_offset_y,
+                        pack_ffpkg=use_ffpkg,
+                        out_ffpkg=ffpkg_target,
+                        progress_cb=emit,
                     )
-                resolved_shaders_dir: Path | None = None
-                if include_shaders:
-                    if (title_dir / "shader-cache" / "shader-cache.pack").is_file():
-                        resolved_shaders_dir = title_dir / "shader-cache"
-                    else:
-                        resolved_shaders_dir = default_shaders_dir()
-                resolved_prompts_dir = self._resolve_prompts_dir(title_dir, layout)
-
-                if use_ffpkg:
-                    emit(72, f"[ffpkg] Packing All-in-One UFS2 {TITLE_ID}.ffpkg...")
-                    romfs_idx = next(
-                        (
-                            p
-                            for p in (
-                                title_dir / "romfs-index.bin",
-                                title_dir / ".work" / "build" / PORT_SLUG / "romfs-index.bin",
-                                PROJECT_ROOT / "build" / PORT_SLUG / "romfs-index.bin",
-                            )
-                            if p.is_file()
-                        ),
-                        None,
+                    ffpkg_out = built_path if use_ffpkg else None
+                    effective_game = game_source
+                    resolved_shaders_dir = (
+                        (title_dir / "shader-cache")
+                        if (include_shaders and (title_dir / "shader-cache" / "shader-cache.pack").is_file())
+                        else (default_shaders_dir() if include_shaders else None)
                     )
-                    ffpkg_out = build_ffpkg(
-                        title_dir,
-                        game_dir=effective_game,
-                        romfs_index=romfs_idx,
-                        shader_cache_dir=resolved_shaders_dir,
-                        prompts_dir=resolved_prompts_dir if resolved_prompts_dir.is_dir() else None,
-                        progress_cb=lambda m: emit(84, m),
-                    )
+                    resolved_prompts_dir = self._resolve_prompts_dir(title_dir, layout)
                 else:
-                    ffpkg_out = None
+                    run_build_pipeline(
+                        game_dir=game_source,
+                        title_dir=title_dir,
+                        res=res,
+                        hz=hz,
+                        frame_gen="off",
+                        storage_root=storage_root,
+                        include_prompts=True,
+                        prompts_layout=layout,
+                        include_shaders=include_shaders,
+                        artwork_options=artwork_opts,
+                        keys_path=None,
+                        log_cb=lambda m: emit(50, m),
+                    )
+                    effective_game = game_source
+                    if effective_game.is_file() or not (effective_game / "exefs").is_dir():
+                        effective_game = resolve_game_source(
+                            effective_game,
+                            work_dir=title_dir.parent / "extracted-dumps",
+                            upstream_root=resolve_upstream_root(),
+                            keys_path=None,
+                            log_cb=lambda m: emit(65, m),
+                        )
+                    resolved_shaders_dir = None
+                    if include_shaders:
+                        if (title_dir / "shader-cache" / "shader-cache.pack").is_file():
+                            resolved_shaders_dir = title_dir / "shader-cache"
+                        else:
+                            resolved_shaders_dir = default_shaders_dir()
+                    resolved_prompts_dir = self._resolve_prompts_dir(title_dir, layout)
+
+                    if use_ffpkg:
+                        emit(72, f"[ffpkg] Packing All-in-One UFS2 {TITLE_ID}.ffpkg...")
+                        romfs_idx = next(
+                            (
+                                p
+                                for p in (
+                                    title_dir / "romfs-index.bin",
+                                    title_dir / ".work" / "build" / PORT_SLUG / "romfs-index.bin",
+                                    PROJECT_ROOT / "build" / PORT_SLUG / "romfs-index.bin",
+                                )
+                                if p.is_file()
+                            ),
+                            None,
+                        )
+                        ffpkg_out = build_ffpkg(
+                            title_dir,
+                            game_dir=effective_game,
+                            romfs_index=romfs_idx,
+                            shader_cache_dir=resolved_shaders_dir,
+                            prompts_dir=resolved_prompts_dir if resolved_prompts_dir.is_dir() else None,
+                            progress_cb=lambda m: emit(84, m),
+                        )
+                    else:
+                        ffpkg_out = None
 
                 if deploy_after:
                     emit(90, f"[ftp] Deploying to PS5 ({storage_root})...")

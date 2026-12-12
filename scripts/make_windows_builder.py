@@ -280,6 +280,10 @@ def build(
             (project / "wsl-rootfs.tar.sha256").write_text(digest + "\n", encoding="ascii")
             shutil.copyfile(package_manifest, project / "wsl-rootfs-packages.txt")
             shutil.copyfile(sdk_archive, project / bundled_sdk.ARCHIVE)
+            (project / f"{bundled_sdk.ARCHIVE}.sha256").write_text(
+                f"{bundled_sdk.DIGEST}  {bundled_sdk.ARCHIVE}\n",
+                encoding="ascii",
+            )
         shutil.copyfile(ROOT / "scripts" / "windows_runtime_sources.txt", folder / "RUNTIME-NOTICES.txt")
         runtime = folder / "runtime"
         for line in LOCK.read_text(encoding="utf-8").splitlines():

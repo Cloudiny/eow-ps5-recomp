@@ -17,6 +17,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -33,6 +35,15 @@ BASE_FILE = "noble-wsl-amd64.wsl"
 ROOTFS = "wsl-rootfs.tar"
 FACTORY_MARKER = f"{WSL_USER}-builder-factory-v1"
 IMAGE_MARKER = f"{WSL_USER}-builder-image-v2"
+DOCKER_BASE_IMAGE = "ubuntu:24.04"
+STRIP_TAR_MEMBERS: frozenset[str] = frozenset(
+    {
+        ".dockerenv",
+        "etc/hostname",
+        "etc/hosts",
+        "etc/resolv.conf",
+    }
+)
 
 
 def build_factory_setup(user: str = WSL_USER) -> str:
@@ -41,16 +52,26 @@ export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C.UTF-8
 printf '%s\\n' '{user}-builder-factory-v1' > /etc/{user}-builder-factory
 apt-get update
-apt-get install -y --no-install-recommends build-essential clang ninja-build libshaderc-dev fonts-dejavu-core python3 python3-pil python3-pip python3-pytest python3-pyqt6 python3-lz4 libvulkan-dev libx11-dev glslang-tools spirv-tools zstd libzstd-dev dotnet-runtime-10.0 ca-certificates curl git file pkg-config unzip
+apt-get install -y --no-install-recommends build-essential clang lld ninja-build libshaderc-dev fonts-dejavu-core python3 python3-pil python3-pip python3-pytest python3-pyqt6 python3-lz4 libvulkan-dev libx11-dev glslang-tools spirv-tools zstd libzstd-dev ca-certificates curl git file pkg-config unzip p7zip-full
+if apt-cache show dotnet-runtime-10.0 >/dev/null 2>&1; then
+    apt-get install -y --no-install-recommends dotnet-runtime-10.0
+else
+    curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
+    chmod +x /tmp/dotnet-install.sh
+    /tmp/dotnet-install.sh --channel 10.0 --runtime dotnet --install-dir /usr/share/dotnet
+    ln -sf /usr/share/dotnet/dotnet /usr/bin/dotnet
+    rm -f /tmp/dotnet-install.sh
+fi
 wheel=backports_zstd-1.8.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
 curl -fL --retry 3 "https://files.pythonhosted.org/packages/3f/08/a9d59fb9e20215ede0c8ea4d729373dc0592aee45776cdd86c92c3c6242c/$wheel" -o "/tmp/$wheel"
 printf '%s  %s\\n' f9e9aa28a44db1897fb637f037175566f3b75890d4bae6cae7ba34f1df1e0804 "/tmp/$wheel" | sha256sum -c -
 python3 -m pip install --break-system-packages --no-deps --no-index "/tmp/$wheel"
 rm -f "/tmp/$wheel"
+python3 -m pip install --no-cache-dir --break-system-packages unicorn capstone zstandard
 if ! id '{user}' >/dev/null 2>&1; then useradd -m -s /bin/bash '{user}'; fi
 printf '[boot]\\nsystemd=false\\n[automount]\\nenabled=true\\n[user]\\ndefault={user}\\n' > /etc/wsl.conf
 printf '%s\\n' '{user}-builder-image-v2' > /etc/{user}-builder-image
-for tool in gcc g++ tar zstd glslangValidator spirv-val spirv-opt dotnet; do command -v "$tool"; done
+for tool in gcc g++ clang lld ninja tar zstd glslangValidator spirv-val spirv-opt dotnet; do command -v "$tool"; done
 vk_version=v1.4.321
 vk_commit=2cd90f9d20df57eac214c148f3aed885372ddcfe
 vk_checkout=$(mktemp -d /tmp/ps5-vulkan.XXXXXX)
@@ -81,7 +102,7 @@ int main(void) {{
     return 0;
 }}
 VULKAN_TEST
-python3 -c 'from PIL import Image; from backports import zstd; print("Python Pillow and Zstandard OK")'
+python3 -c 'import unicorn, capstone, zstandard; from PIL import Image; from backports import zstd; print("Python Pillow, Zstandard, Unicorn, Capstone OK")'
 dotnet --list-runtimes | grep '^Microsoft.NETCore.App 10\\.'
 glslangValidator --version
 apt-get clean
@@ -131,18 +152,96 @@ def download(url: str, dest: Path, expected: str) -> None:
     temp.replace(dest)
 
 
+def _strip_docker_export(raw_tar: Path, clean_tar: Path) -> None:
+    """Copy exported rootfs tar while stripping /.dockerenv, /etc/hosts, /etc/resolv.conf."""
+    clean_tar.parent.mkdir(parents=True, exist_ok=True)
+    tmp_tar = clean_tar.with_name(f".{clean_tar.name}.tmp.{os.getpid()}")
+    with tarfile.open(raw_tar, "r:") as src, tarfile.open(tmp_tar, "w:") as dst:
+        for member in src.getmembers():
+            norm = member.name
+            while norm.startswith("./"):
+                norm = norm[2:]
+            norm = norm.lstrip("/")
+            if norm in STRIP_TAR_MEMBERS:
+                continue
+            fileobj = src.extractfile(member) if member.isfile() else None
+            try:
+                dst.addfile(member, fileobj=fileobj)
+            finally:
+                if fileobj is not None:
+                    fileobj.close()
+    os.replace(tmp_tar, clean_tar)
+
+
+def build_via_docker(*, out_dir: Path, work_dir: Path) -> tuple[Path, Path, Path]:
+    if not shutil.which("docker"):
+        raise RuntimeError("docker CLI not found on PATH.")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    cname = f"{WSL_USER}_wsl_factory_{os.getpid()}"
+    raw_tar = work_dir / "docker-raw-export.tar"
+    clean_tar = out_dir / ROOTFS
+    sum_path = out_dir / f"{ROOTFS}.sha256"
+    manifest_path = out_dir / "wsl-rootfs-packages.txt"
+
+    try:
+        cmd("docker", "run", "-d", "--name", cname, DOCKER_BASE_IMAGE, "sleep", "infinity")
+        script_path = work_dir / "provision.sh"
+        script_path.write_text(build_factory_setup(WSL_USER), encoding="utf-8", newline="\n")
+        cmd("docker", "cp", script_path, f"{cname}:/tmp/provision.sh")
+        cmd("docker", "exec", cname, "bash", "/tmp/provision.sh")
+        packages = cmd("docker", "exec", cname, "dpkg-query", "-W", capture=True) or ""
+        packages += "\n# Additional non-APT dependency: Khronos Vulkan-Headers v1.4.321"
+        packages += "\n# Commit: 2cd90f9d20df57eac214c148f3aed885372ddcfe"
+        manifest_path.write_text(packages + "\n", encoding="utf-8")
+        cmd(
+            "docker",
+            "exec",
+            cname,
+            "bash",
+            "-c",
+            f"rm -f /tmp/provision.sh; truncate -s 0 /etc/machine-id; "
+            f"rm -f /root/.bash_history /home/{WSL_USER}/.bash_history || true",
+        )
+        print(f"+ docker export {cname} -> {raw_tar}", flush=True)
+        with raw_tar.open("wb") as fp:
+            subprocess.run(["docker", "export", cname], stdout=fp, check=True)
+        _strip_docker_export(raw_tar, clean_tar)
+        raw_tar.unlink(missing_ok=True)
+        digest = sha(clean_tar)
+        sum_path.write_text(f"{digest}  {clean_tar.name}\n", encoding="ascii")
+        print(f"\nSUCCESS: prepared private image via Docker.\nImage: {clean_tar}\nSHA256: {digest}")
+        return clean_tar, sum_path, manifest_path
+    finally:
+        subprocess.run(["docker", "rm", "-f", cname], capture_output=True, text=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out", required=True, type=Path, help="Output directory for rootfs and checksum.")
-    ap.add_argument("--work", required=True, type=Path, help="New local NTFS work folder for factory VHD.")
+    ap.add_argument("--out", default=ROOT / "out", type=Path, help="Output directory for rootfs and checksum.")
+    ap.add_argument("--work", default=None, type=Path, help="New local work folder for factory staging.")
+    ap.add_argument(
+        "--docker",
+        action="store_true",
+        default=(os.name != "nt"),
+        help="Use Docker ubuntu:24.04 factory (default on Linux).",
+    )
     ap.add_argument(
         "--resume-factory",
         action="store_true",
         help="Resume only a factory previously created by this script and bearing its marker.",
     )
     args = ap.parse_args(argv)
+    if args.docker:
+        with tempfile.TemporaryDirectory(prefix=f"{WSL_USER}_wsl_work_") as td:
+            work_dir = args.work.resolve() if args.work is not None else Path(td)
+            build_via_docker(out_dir=args.out.resolve(), work_dir=work_dir)
+        return 0
     if os.name != "nt" or platform.machine().lower() not in ("amd64", "x86_64"):
-        raise RuntimeError("This developer tool requires x64 Windows.")
+        raise RuntimeError("This developer tool requires x64 Windows (or pass --docker on Linux).")
+    if args.work is None:
+        raise RuntimeError("--work is required in native Windows WSL mode.")
 
     project = args.out.resolve()
     work = args.work.resolve()

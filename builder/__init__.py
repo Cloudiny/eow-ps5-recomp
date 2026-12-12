@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -65,6 +65,9 @@ XLATE_BIN_NAME: str = str(PORT_CONFIG["xlate_bin"])
 ENV_PREFIX: str = str(PORT_CONFIG["env_prefix"])
 C_PREFIX: str = str(PORT_CONFIG["c_prefix"])
 FLEXIBLE_MEMORY_BYTES: int = int(PORT_CONFIG.get("flexible_memory_bytes", 1073741824))
+DEFAULT_RES: str = str(PORT_CONFIG.get("default_res", "1920x1080") or "1920x1080")
+DEFAULT_FPS_CAP: int = int(PORT_CONFIG.get("default_fps_cap", 60) or 60)
+DEFAULT_HUD_POS: str = str(PORT_CONFIG.get("default_hud_pos", "bottom_left") or "bottom_left")
 
 REMOTE_TITLE_ROOT = f"/data/homebrew/{TITLE_ID}"
 REMOTE_DATA_ROOT = f"/data/{DATA_SLUG}"
@@ -83,7 +86,10 @@ __all__ = [
     "APP_TITLE",
     "C_PREFIX",
     "DATA_SLUG",
+    "DEFAULT_FPS_CAP",
+    "DEFAULT_HUD_POS",
     "DEFAULT_PORT_CONFIG",
+    "DEFAULT_RES",
     "ENV_PREFIX",
     "FLEXIBLE_MEMORY_BYTES",
     "INI_NAME",
