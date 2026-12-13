@@ -512,6 +512,10 @@ bool SDLCALL SDL_PutAudioStreamData(SDL_AudioStream *stream, const void *buf, in
     uint64_t dur_ns = (uint64_t)(((__uint128_t)(uint64_t)len * 1000000000ull) / bps);
     stream->queued_until_ns = base + dur_ns;
 
+    if (stream->paused && stream->hw && port_audio_set_running) {
+        stream->paused = 0;
+        port_audio_set_running(stream->hw, 1);
+    }
     if (stream->hw && port_audio_push_f32) {
         if (stream->spec.format == SDL_AUDIO_F32) {
             if (stream->gain >= 0.999f && stream->gain <= 1.001f) {

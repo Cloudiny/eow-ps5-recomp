@@ -346,15 +346,24 @@ PortAudioOutStream *port_audio_open(
     port_audio_ring_init(&s->ring);
 
     (void)port_audio_init();
-    /* 0xFF = system main user, type 0 = MAIN, grain 256, 48 kHz, format 1 = stereo S16. */
+    extern int32_t sceUserServiceGetInitialUser(int32_t *user_id) __attribute__((weak));
+    int32_t uid = 0xFF;
+    if (sceUserServiceGetInitialUser) {
+        int32_t u = 0;
+        if (sceUserServiceGetInitialUser(&u) == 0 && u != 0) uid = u;
+    }
+    /* type 0 = MAIN, grain 256, 48 kHz, format 1 = stereo S16. */
     s->sce_handle = sceAudioOutOpen(
-        0xFF,
+        uid,
         0,
         0,
         PORT_AUDIO_GRAIN_FRAMES,
         PORT_AUDIO_SAMPLE_RATE,
         1u
     );
+    if (s->sce_handle < 0 && uid != 0xFF) {
+        s->sce_handle = sceAudioOutOpen(0xFF, 0, 0, PORT_AUDIO_GRAIN_FRAMES, PORT_AUDIO_SAMPLE_RATE, 1u);
+    }
     if (rt_log != NULL) {
         rt_log("ps5-audio: sceAudioOutOpen handle=%d ch=%d freq=%d grain=%u period=%d",
                (int)s->sce_handle,

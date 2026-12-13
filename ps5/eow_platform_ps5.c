@@ -419,7 +419,7 @@ void plat_init(void) {
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = eow_crash_sig_handler;
     sa.sa_flags = SA_SIGINFO;
-    (void)sigaction(SIGSYS, &sa, NULL);
+    (void)signal(SIGSYS, SIG_IGN);
     (void)sigaction(SIGILL, &sa, NULL);
     (void)sigaction(SIGABRT, &sa, NULL);
     struct sigaction sa_rip;

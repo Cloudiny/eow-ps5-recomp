@@ -1,3 +1,5 @@
+#include <fcntl.h>
+#include <sys/select.h>
 /*
  * eow-ps5-recomp — PS5 shaderc shim for runtime/nvn/vulkan/shaders.c.
  * Pre-translated SPIR-V is served from <data_root>/shader-cache; on a cache miss,
@@ -165,25 +167,46 @@ shaderc_compilation_result_t shaderc_compile_into_spv(
         res->error_msg = strdup("shaderc bridge: socket() failed");
         return res;
     }
-    struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
-    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof(sa));
     sa.sin_len = (uint8_t)sizeof(sa);
     sa.sin_family = AF_INET;
     sa.sin_port = htons(g_bridge_port);
-    if (inet_pton(AF_INET, g_bridge_host, &sa.sin_addr) != 1 ||
-        connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
-        int ce = errno;
+    if (inet_pton(AF_INET, g_bridge_host, &sa.sin_addr) != 1) {
         close(fd);
-        char emsg[128];
-        snprintf(emsg, sizeof(emsg), "shaderc bridge: connect(%s:%u) failed errno=%d",
-                 g_bridge_host, (unsigned)g_bridge_port, ce);
-        res->error_msg = strdup(emsg);
+        res->error_msg = strdup("shaderc bridge: invalid IP");
         return res;
     }
+    int flags = fcntl(fd, F_GETFL, 0);
+    (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    int crc = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+    if (crc != 0) {
+        if (errno != EINPROGRESS) {
+            int ce = errno;
+            close(fd);
+            char emsg[128];
+            snprintf(emsg, sizeof(emsg), "shaderc bridge: connect(%s:%u) failed errno=%d",
+                     g_bridge_host, (unsigned)g_bridge_port, ce);
+            res->error_msg = strdup(emsg);
+            return res;
+        }
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(fd, &wfds);
+        struct timeval ctv = { .tv_sec = 0, .tv_usec = 15000 }; /* 15 ms connect timeout */
+        int sel = select(fd + 1, NULL, &wfds, NULL, &ctv);
+        int so_err = 0;
+        socklen_t slen = sizeof(so_err);
+        if (sel <= 0 || getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0 || so_err != 0) {
+            close(fd);
+            res->error_msg = strdup("shaderc bridge: connect timeout/refused");
+            return res;
+        }
+    }
+    (void)fcntl(fd, F_SETFL, flags);
+    struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
     uint32_t req_hdr[2] = { (uint32_t)shader_kind, (uint32_t)source_text_size };
     if (send_all(fd, req_hdr, sizeof(req_hdr)) != 0 ||

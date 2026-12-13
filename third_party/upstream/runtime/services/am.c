@@ -234,3 +234,16 @@ SERVICE("lm", lm) {
     (void)s;
     if (req->cmd == 0) ipc_return_object(resp, service_new("lm:ILogger", lm_logger, NULL));
 }
+
+// ------------------------------------------------------------------ nn::oe HLE overrides (avoid SDK 18+ InterProcessEvent spin)
+HLE_FUNC("_ZN2nn2oe16GetOperationModeEv", hle_oe_get_operation_mode) {
+    c->x[0] = 1;  // OperationMode_Console (docked)
+}
+
+HLE_FUNC("_ZN2nn2oe18GetPerformanceModeEv", hle_oe_get_performance_mode) {
+    c->x[0] = 1;  // PerformanceMode_Boost
+}
+
+HLE_FUNC("_ZN2nn2oe20GetCurrentFocusStateEv", hle_oe_get_current_focus_state) {
+    c->x[0] = 1;  // FocusState_InFocus
+}

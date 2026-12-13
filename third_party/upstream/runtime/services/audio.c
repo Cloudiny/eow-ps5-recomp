@@ -82,7 +82,7 @@ typedef struct {
     ChanRes *chres;
     ChanState *chst;
     Mix *mix;
-    uint32_t nmix;
+    uint32_t nmix, voice_stride;
     uint8_t sink_used, sink_inputs, sink_input[6];
     Effect *fx;
     SDL_AudioStream *stream;
@@ -121,14 +121,16 @@ static void mark_end(ChanState *cs, WaveBuf *wb, uint32_t *idx) {
 }
 
 // Decode up to `need` samples of channel `ch` into out; returns how many were produced.
+extern int plat_mem_readable(uint64_t addr, uint64_t n);
 static int decode_voice(Voice *v, int ch, ChanState *cs, int16_t *out, int need) {
     int y = 0;
     uint32_t idx = cs->wb_index;
-    const int16_t *coefs = (const int16_t *)(uintptr_t)v->ds_addr;
+    const int16_t *coefs = (v->ds_addr && (v->ds_addr & 1ull) == 0 && plat_mem_readable(v->ds_addr, 32))
+                             ? (const int16_t *)(uintptr_t)v->ds_addr : NULL;
     while (y < need) {
         if (!cs->valid[idx]) break;  // starving
         WaveBuf *wb = &v->wb[idx];
-        if (cs->offset == 0 && v->fmt == 6 && wb->ctx) {
+        if (cs->offset == 0 && v->fmt == 6 && wb->ctx && (wb->ctx & 1ull) == 0 && plat_mem_readable(wb->ctx, 6)) {
             const int16_t *c = (const int16_t *)(uintptr_t)wb->ctx;
             cs->pred_scale = c[0]; cs->h0 = c[1]; cs->h1 = c[2];
         }
@@ -141,7 +143,8 @@ static int decode_voice(Voice *v, int ch, ChanState *cs, int16_t *out, int need)
         int avail = total - cs->offset;
         if (avail < 0) avail = 0;
         int want = need - y < avail ? need - y : avail;
-        const uint8_t *data = (const uint8_t *)(uintptr_t)wb->addr;
+        const uint8_t *data = (wb->addr && wb->size && plat_mem_readable(wb->addr, wb->size))
+                                ? (const uint8_t *)(uintptr_t)wb->addr : NULL;
         if (data && wb->size) {
             if (v->fmt == 2) {  // PCM16 interleaved
                 const int16_t *pcm = (const int16_t *)data;
@@ -696,14 +699,15 @@ static void update_voice(Renderer *r, Voice *v, const uint8_t *p, uint8_t *out) 
     v->chans = ch > 6 ? 6 : (uint8_t)ch;
     memcpy(&v->pitch, p + 28, 4);
     memcpy(&v->volume, p + 32, 4);
-    memcpy(&v->wb_count, p + 60, 4);
-    memcpy(&v->ds_addr, p + 72, 8);
-    memcpy(&v->mix_id, p + 88, 4);
-    memcpy(&v->splitter_id, p + 92, 4);
-    memcpy(v->chan_ids, p + 320, 24);
-    v->flush += p[345];
-    memcpy(&v->behaviour, p + 348, 2);
-    if (p[344]) v->drop = 0;
+    int sh = (r->voices && r->voice_stride >= 0x188) ? 0x18 : 0;
+    memcpy(&v->wb_count, p + 60 + sh, 4);
+    memcpy(&v->ds_addr, p + 72 + sh, 8);
+    memcpy(&v->mix_id, p + 88 + sh, 4);
+    memcpy(&v->splitter_id, p + 92 + sh, 4);
+    memcpy(v->chan_ids, p + 320 + sh, 24);
+    v->flush += p[345 + sh];
+    memcpy(&v->behaviour, p + 348 + sh, 2);
+    if (p[344 + sh]) v->drop = 0;
     for (int f = 0; f < 2; f++) {  // BiquadFilterParameter: enable, reserved, s16 numerator[3], denominator[2] (Q14)
         const uint8_t *b = p + 36 + f * 12;
         if (b[0] && !v->bq_on[f]) {
@@ -727,7 +731,7 @@ static void update_voice(Renderer *r, Voice *v, const uint8_t *p, uint8_t *out) 
     if (is_new)
         for (int c = 0; c < v->chans; c++) memset(r->chst[v->chan_ids[c] % r->voices].valid, 0, WB_COUNT);
     for (int i = 0; i < WB_COUNT; i++) {
-        const uint8_t *w = p + 96 + i * 0x38;
+        const uint8_t *w = p + 96 + sh + i * 0x38;
         WaveBuf *wb = &v->wb[i];
         if (!cs0->valid[i] && wb->sent) wb->addr = 0;
         if (!w[26]) {  // !SentToServer: a new buffer for the DSP
@@ -828,7 +832,9 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
             LOG("[audren] dumped %s (%llu bytes, rev %08x)\n", path, (unsigned long long)in->size, r->revision);
         }
     }
-    uint32_t npools = pools_sz / 0x20, nvoices = voices_sz / 0x170, neffects = effects_sz / 0xC0;
+    uint32_t vstride = (r->voices && voices_sz >= r->voices * 0x170u) ? (voices_sz / r->voices) : 0x170u;
+    r->voice_stride = vstride;
+    uint32_t npools = pools_sz / 0x20, nvoices = voices_sz / vstride, neffects = effects_sz / 0xC0;
     uint32_t nchans = chans_sz / 0x70, nsinks = sinks_sz / 0x140;
     if (nvoices > r->voices) nvoices = r->voices;
     if (nchans > r->voices) nchans = r->voices;
@@ -859,7 +865,7 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
     oh[3] = r->voices * 0x10;
     for (uint32_t i = 0; i < r->voices; i++) r->voice[i].in_use = 0;
     for (uint32_t i = 0; i < nvoices && o + 0x10 <= out->size; i++, o += 0x10) {
-        const uint8_t *v = vin + i * 0x170;
+        const uint8_t *v = vin + i * vstride;
         if (v[9]) update_voice(r, &r->voice[i], v, op + o);
     }
     // effects (not processed): report them as enabled/disabled per request
