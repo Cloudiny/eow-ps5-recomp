@@ -8,7 +8,8 @@ Module g_modules[GAME_NMODULES];
 int g_nmodules;
 
 enum { DT_NULL = 0, DT_PLTRELSZ = 2, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
-       DT_JMPREL = 23, DT_INIT_ARRAY = 25, DT_FINI_ARRAY = 26, DT_INIT_ARRAYSZ = 27, DT_FINI_ARRAYSZ = 28 };
+       DT_JMPREL = 23, DT_INIT_ARRAY = 25, DT_FINI_ARRAY = 26, DT_INIT_ARRAYSZ = 27, DT_FINI_ARRAYSZ = 28,
+       DT_RELRSZ = 35, DT_RELR = 36, DT_RELRENT = 37, DT_GNU_HASH = 0x6ffffef5 };
 enum { R_ABS64 = 257, R_GLOB_DAT = 1025, R_JUMP_SLOT = 1026, R_RELATIVE = 1027 };
 
 typedef struct { uint32_t name; uint8_t info, other; uint16_t shndx; uint64_t value, size; } Elf64Sym;
@@ -79,11 +80,13 @@ static void load_nso(Module *m, const char *path, uint64_t base) {
     uint32_t mod0 = *(uint32_t *)(base + 4);
     uint64_t mod = base + mod0;
     m->dynamic = mod + *(int32_t *)(mod + 4);
+    uint64_t gnu_hash = 0;
     for (uint64_t *d = (uint64_t *)m->dynamic; d[0] != DT_NULL; d += 2) {
         switch (d[0]) {
         case DT_SYMTAB: m->symtab = base + d[1]; break;
         case DT_STRTAB: m->strtab = base + d[1]; break;
         case DT_HASH: m->nsyms = *(uint32_t *)(base + d[1] + 4); break;
+        case DT_GNU_HASH: gnu_hash = base + d[1]; break;
         case 12: m->init = base + d[1]; break;  // DT_INIT
         case 13: m->fini = base + d[1]; break;  // DT_FINI
         case DT_INIT_ARRAY: m->init_array = base + d[1]; break;
@@ -91,6 +94,24 @@ static void load_nso(Module *m, const char *path, uint64_t base) {
         case DT_FINI_ARRAY: m->fini_array = base + d[1]; break;
         case DT_FINI_ARRAYSZ: m->fini_array_sz = d[1]; break;
         }
+    }
+    if (!m->nsyms && gnu_hash) {
+        const uint32_t *h = (const uint32_t *)gnu_hash;
+        uint32_t nbuckets = h[0], symoffset = h[1], bloom_size = h[2];
+        const uint32_t *buckets = (const uint32_t *)((const uint64_t *)(h + 4) + bloom_size);
+        const uint32_t *chains = buckets + nbuckets;
+        uint32_t max_sym = 0;
+        for (uint32_t i = 0; i < nbuckets; i++)
+            if (buckets[i] > max_sym) max_sym = buckets[i];
+        if (max_sym >= symoffset) {
+            while ((chains[max_sym - symoffset] & 1u) == 0) max_sym++;
+            m->nsyms = (uint64_t)max_sym + 1;
+        } else {
+            m->nsyms = symoffset;
+        }
+    }
+    if (!m->nsyms && m->symtab && m->strtab > m->symtab) {
+        m->nsyms = (m->strtab - m->symtab) / sizeof(Elf64Sym);
     }
     LOG("loaded %-5s at %llx size %llx syms %llu\n", m->name, base, size, m->nsyms);
 }
@@ -147,12 +168,32 @@ static uint64_t resolve(Module *m, uint32_t symidx) {
 }
 
 static void relocate(Module *m) {
-    uint64_t rela = 0, relasz = 0, jmprel = 0, pltsz = 0;
+    uint64_t rela = 0, relasz = 0, jmprel = 0, pltsz = 0, relr = 0, relrsz = 0;
     for (uint64_t *d = (uint64_t *)m->dynamic; d[0] != DT_NULL; d += 2) {
         if (d[0] == DT_RELA) rela = m->base + d[1];
         if (d[0] == DT_RELASZ) relasz = d[1];
         if (d[0] == DT_JMPREL) jmprel = m->base + d[1];
         if (d[0] == DT_PLTRELSZ) pltsz = d[1];
+        if (d[0] == DT_RELR) relr = m->base + d[1];
+        if (d[0] == DT_RELRSZ) relrsz = d[1];
+    }
+    if (relr && relrsz) {
+        const uint64_t *entries = (const uint64_t *)relr;
+        uint64_t n = relrsz / sizeof(uint64_t);
+        uint64_t *where = NULL;
+        for (uint64_t i = 0; i < n; i++) {
+            uint64_t entry = entries[i];
+            if ((entry & 1ull) == 0) {
+                where = (uint64_t *)(m->base + entry);
+                *where += m->base;
+                where++;
+            } else if (where != NULL) {
+                uint64_t bitmap = entry >> 1;
+                for (int bit = 0; bit < 63; bit++, where++) {
+                    if (bitmap & (1ull << bit)) *where += m->base;
+                }
+            }
+        }
     }
     int unresolved = 0;
     for (int pass = 0; pass < 2; pass++) {

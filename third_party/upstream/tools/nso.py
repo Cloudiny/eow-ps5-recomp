@@ -4,7 +4,7 @@ import sys
 import lz4.block
 
 DT_NULL, DT_NEEDED, DT_PLTRELSZ, DT_HASH, DT_STRTAB, DT_SYMTAB, DT_RELA, DT_RELASZ = 0, 1, 2, 4, 5, 6, 7, 8
-DT_STRSZ, DT_JMPREL, DT_RELACOUNT = 10, 23, 0x6FFFFFF9
+DT_STRSZ, DT_JMPREL, DT_RELRSZ, DT_RELR, DT_GNU_HASH, DT_RELACOUNT = 10, 23, 35, 36, 0x6FFFFEF5, 0x6FFFFFF9
 R_AARCH64_ABS64, R_AARCH64_GLOB_DAT, R_AARCH64_JUMP_SLOT, R_AARCH64_RELATIVE = 257, 1025, 1026, 1027
 
 
@@ -58,10 +58,30 @@ class Nso:
         strtab = dyn.get(DT_STRTAB, 0)
         self.strtab = strtab
         self.needed = [self.cstr(strtab + n) for n in needed]
-        # dynsym count from DT_HASH nchain
+        # dynsym count from DT_HASH nchain, or DT_GNU_HASH (Nintendo SDK 18+), or (strtab - symtab) // 24
         self.syms = []
-        if DT_HASH in dyn and DT_SYMTAB in dyn:
-            nchain = self.u32(dyn[DT_HASH] + 4)
+        if DT_SYMTAB in dyn:
+            nchain = 0
+            if DT_HASH in dyn:
+                nchain = self.u32(dyn[DT_HASH] + 4)
+            elif DT_GNU_HASH in dyn:
+                gh = dyn[DT_GNU_HASH]
+                nbuckets, symoffset, bloom_size = struct.unpack_from('<III', self.image, gh)
+                buckets_off = gh + 16 + bloom_size * 8
+                chains_off = buckets_off + nbuckets * 4
+                max_sym = 0
+                for i in range(nbuckets):
+                    b = self.u32(buckets_off + i * 4)
+                    if b > max_sym:
+                        max_sym = b
+                if max_sym >= symoffset:
+                    while (self.u32(chains_off + (max_sym - symoffset) * 4) & 1) == 0:
+                        max_sym += 1
+                    nchain = max_sym + 1
+                else:
+                    nchain = symoffset
+            elif strtab > dyn[DT_SYMTAB]:
+                nchain = (strtab - dyn[DT_SYMTAB]) // 24
             st = dyn[DT_SYMTAB]
             for i in range(nchain):
                 o = st + i * 24
@@ -69,6 +89,22 @@ class Nso:
                 value, size = struct.unpack_from('<QQ', self.image, o + 8)
                 self.syms.append((self.cstr(strtab + name), info, shndx, value, size))
         self.relocs = []
+        if DT_RELR in dyn and DT_RELRSZ in dyn:
+            relr_off, relr_cnt = dyn[DT_RELR], dyn[DT_RELRSZ] // 8
+            where = None
+            for i in range(relr_cnt):
+                entry = self.u64(relr_off + i * 8)
+                if (entry & 1) == 0:
+                    where = entry
+                    self.relocs.append((where, R_AARCH64_RELATIVE, 0, self.u64(where)))
+                    where += 8
+                elif where is not None:
+                    bitmap = entry >> 1
+                    for bit in range(63):
+                        if bitmap & (1 << bit):
+                            addr = where + bit * 8
+                            self.relocs.append((addr, R_AARCH64_RELATIVE, 0, self.u64(addr)))
+                    where += 63 * 8
         for base_tag, size_tag in ((DT_RELA, DT_RELASZ), (DT_JMPREL, DT_PLTRELSZ)):
             if base_tag in dyn:
                 b, n = dyn[base_tag], dyn[size_tag] // 24
