@@ -10,6 +10,15 @@ Native PlayStation 5 (Fat / Slim / Pro) static recompilation port of ***The Lege
 
 ---
 
+## Quick Start — Desktop Builder (Windows 10/11 & Linux)
+
+- **Windows 10 / 11:** Download and launch **[`PS5RecompHub` (`Cloudiny/ps5-recomp-windows`)](https://github.com/Cloudiny/ps5-recomp-windows/releases)** (one universal offline WSL2 + `ps5-kit-v1` hub for all Cloudiny PS5 ports), select **`PPSA99203` — The Legend of Zelda: Echoes of Wisdom**, and click **Launch →**.
+- **Linux (`x86_64`):** Download **`PS5EowBuilder-v0.1.5-linux-x64.AppImage`** from [Releases](https://github.com/Cloudiny/eow-ps5-recomp/releases) (or launch it through [`PS5RecompHub`](https://github.com/Cloudiny/ps5-recomp-windows/releases)).
+
+> **ES:** En **Windows 10/11**, usa el hub universal **[`PS5RecompHub`](https://github.com/Cloudiny/ps5-recomp-windows/releases)**, elige **`PPSA99203`** y haz clic en **Launch →** (descarga y verifica por SHA-256 el `.AppImage` de este repositorio automáticamente). En **Linux**, ejecuta directamente el `.AppImage` de [Releases](https://github.com/Cloudiny/eow-ps5-recomp/releases) o ábrelo desde el mismo hub.
+
+---
+
 ## Current Status & Features (`PPSA99203`)
 
 - **Real PS5 Hardware Performance:** Locked **59.9 FPS median** (**59.7 FPS average**) at **1440p (`2560×1440`)**, verified continuously for **~35 minutes** (`128,011` frames, `0` crashes, `0` VFS/CPU stalls) on PlayStation 5 (`RADV NAVI21`, Vulkan `1.4.354`, `UMA_ZERO_COPY_OK`).
@@ -37,7 +46,7 @@ Native PlayStation 5 (Fat / Slim / Pro) static recompilation port of ***The Lege
 ## Development Background
 
 - **Development Phase:** This port was bootstrapped using a private internal PS5 Switch-recompilation porting template (not published) and then extended specifically for *Echoes of Wisdom*'s `EoWRecomp` runtime, Maxwell/Vulkan shader pipeline, VP9 WebM playback, DualSense UI overlays, and all-in-one `.ffpkg` packaging.
-- **Platform Support & Contributing:** Development and packaging are officially maintained on **Linux `x86_64`** only — a Windows packager/builder is **not** currently planned. Contributors and pull requests (including Windows builder support, gameplay fixes, or shader improvements) are welcome.
+- **Platform Support & Contributing:** This port ships **one Linux `.AppImage`** that powers **both Linux `x86_64` (natively) and Windows 10/11** via the shared universal offline runner **[`Cloudiny/ps5-recomp-windows`](https://github.com/Cloudiny/ps5-recomp-windows)** (`PS5RecompHub`). Contributors and pull requests (gameplay fixes, v1.1.0+ compatibility, or shader improvements) are welcome.
 
 ---
 
@@ -158,38 +167,28 @@ The AppImage bundles the GUI (`PyQt6`), CLI, EoW build/prompt scripts, vendored 
    - `--out <path>`: write the `.AppImage` (and `.sha256`) to a custom path.
 
 Output:
-- `out/PS5EowBuilder-v0.1.1-linux-x64.AppImage`
-- `out/PS5EowBuilder-v0.1.1-linux-x64.AppImage.sha256`
+- `out/PS5EowBuilder-v0.1.5-linux-x64.AppImage`
+- `out/PS5EowBuilder-v0.1.5-linux-x64.AppImage.sha256`
 
 ---
 
-## Using the Builder (AppImage, Windows WSL2, or Source)
+## Using the Builder (Linux `.AppImage` & Windows 10/11 via `PS5RecompHub`)
 
-### Windows 10/11 Setup & Usage (WSL2 / Offline Windows Builder)
+### Windows 10 / 11 (Recommended — Universal Hub)
 
-#### Prerequisites (Windows 10 2004+ or Windows 11 64-bit)
-1. Enable **WSL2** (one-time setup):
-   - Open **PowerShell as Administrator** and run:
-     ```powershell
-     wsl --install --no-distribution
-     ```
-   - Reboot Windows if prompted, then verify `wsl --status` reports Default Version `2`.
-2. Ensure hardware virtualization (Intel VT-x / AMD-V) is enabled in BIOS/UEFI.
+This port no longer distributes a separate heavy Windows ZIP per game. Instead, **all Cloudiny PS5 ports share a single offline Windows 10/11 hub**:
 
-#### Using the Offline Windows Release ZIP (when published)
-1. Download the complete **`PS5EowBuilder-v<version>-windows-x64.zip`** release archive (verify its `.sha256` with `certutil -hashfile <file>.zip SHA256`).
-2. **Extract the entire ZIP** to a short local path (e.g., `C:\PS5EowBuilder\`) — do **not** run `PS5EowBuilder.exe` from inside the ZIP preview.
-3. Launch **`PS5EowBuilder.exe`**. On first **Verify Kit** or **Build PS5**, it automatically imports its own private WSL2 environment (`PS5EowBuilder-v2` under `%LOCALAPPDATA%`) and unpacks the bundled `ps5-kit-v1` SDK without touching any personal Ubuntu/Docker WSL distros.
-4. **Troubleshooting:** If you see `The offline WSL filesystem is missing. Extract the complete release ZIP.`, verify you extracted all folders (`PS5EowBuilder.exe`, `runtime/`, `project/` including `wsl-rootfs.tar`). For `0x80370102` errors, enable VT-x/AMD-V in BIOS and run `wsl --update` as Administrator.
+1. Enable **WSL2** (one-time setup): open **PowerShell as Administrator**, run `wsl --install --no-distribution`, and reboot if prompted.
+2. Download and launch **[`PS5RecompHub` (`Cloudiny/ps5-recomp-windows`)](https://github.com/Cloudiny/ps5-recomp-windows/releases)** (installs once with embedded Python/PyQt6, a single shared `PS5RecompHub-v2` Ubuntu 24.04 WSL2 distro, and verified `ps5-kit-v1` SDK).
+3. Select **`PPSA99203` — The Legend of Zelda: Echoes of Wisdom** and click **Launch →**. `PS5RecompHub` automatically downloads and SHA-256-verifies this repository's `.AppImage` and opens the native `PS5EowBuilder` GUI on Windows with 100% Linux feature parity.
 
-#### Running on Windows via WSL2 Ubuntu (Source / AppImage)
-- Alternatively, install Ubuntu 24.04 in WSL2 (`wsl --install -d Ubuntu-24.04`), follow the Linux steps above inside WSL2, and run `python3 -m builder.gui` or `python3 -m builder.cli` (WSLg displays the GUI natively on Windows 11).
+> **ES:** En **Windows 10/11** ya no se distribuye un ZIP pesado por juego: usa el hub universal **[`Cloudiny/ps5-recomp-windows`](https://github.com/Cloudiny/ps5-recomp-windows)** (`PS5RecompHub`), selecciona **`PPSA99203`** y presiona **Launch →** (descarga y verifica por SHA-256 el `.AppImage` de este repo automáticamente). En **Linux**, ejecuta el `.AppImage` directamente o desde el mismo hub.
 
-### Launch Desktop GUI (Bilingual EN/ES)
+### Launch Desktop GUI (Linux `x86_64`, Bilingual EN/ES)
 
 ```bash
 # From the AppImage
-./out/PS5EowBuilder-v0.1.1-linux-x64.AppImage
+./out/PS5EowBuilder-v0.1.5-linux-x64.AppImage
 
 # Or directly from source
 python3 -m builder.gui
@@ -199,10 +198,10 @@ python3 -m builder.gui
 
 ```bash
 # Check local environment & dependencies
-./out/PS5EowBuilder-v0.1.1-linux-x64.AppImage --check
+./out/PS5EowBuilder-v0.1.5-linux-x64.AppImage --check
 
 # Full build from your decrypted game dump (extracted exefs/ + romfs/ folder or decrypted archive)
-./out/PS5EowBuilder-v0.1.1-linux-x64.AppImage \
+./out/PS5EowBuilder-v0.1.5-linux-x64.AppImage \
     --build \
     --game-dir "/path/to/EchoesOfWisdom" \
     --title-dir "/path/to/Out-PS5" \
@@ -210,14 +209,14 @@ python3 -m builder.gui
     --res 1920x1080
 
 # Pack an all-in-one ShadowMountPlus .ffpkg (verified with fsck_ufs -nf)
-./out/PS5EowBuilder-v0.1.1-linux-x64.AppImage \
+./out/PS5EowBuilder-v0.1.5-linux-x64.AppImage \
     --build-ffpkg \
     --game-dir "/path/to/EchoesOfWisdom" \
     --title-dir "/path/to/Out-PS5" \
     --ffpkg-out "/path/to/PPSA99203.ffpkg"
 
 # Or deploy directly to your PS5 over passive FTP (save-safe: never touches saves/)
-./out/PS5EowBuilder-v0.1.1-linux-x64.AppImage \
+./out/PS5EowBuilder-v0.1.5-linux-x64.AppImage \
     --deploy-ftp <PS5_IP> \
     --title-dir "/path/to/Out-PS5" \
     --storage /mnt/ext1
