@@ -381,11 +381,15 @@ class PortFullFtpDeployer:
         try:
             if hasattr(ftp, "size"):
                 res = ftp.size(safe)
-                return int(res) if res is not None else None
+                if res is None:
+                    return None
+                val = int(res)
+                return val if val > 0 else None
             resp = ftp.sendcmd(f"SIZE {safe}")
             parts = str(resp).split()
             if parts and parts[0] == "213" and len(parts) >= 2:
-                return int(parts[1])
+                val = int(parts[1])
+                return val if val > 0 else None
         except (ftplib.error_perm, ftplib.error_reply, ValueError, OSError):
             return None
         return None

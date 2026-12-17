@@ -9,7 +9,12 @@
 #include "platform.h"
 
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
+#ifdef __PROSPERO__
+void eow_ps5_log_fatal(const char *fmt, ...);
+#define FATAL(...) (eow_ps5_log_fatal(__VA_ARGS__), fprintf(stderr, "FATAL: " __VA_ARGS__), rt_fatal_trace())
+#else
 #define FATAL(...) (fprintf(stderr, "FATAL: " __VA_ARGS__), rt_fatal_trace())
+#endif
 
 // ---- address space layout (guest addresses == host addresses; GUEST_SHIFT lower on Android, cpu.h)
 // macOS reserves 0x2_0000_0000-0x70_0000_0000, and guest addresses must fit in 39 bits, so the

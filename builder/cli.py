@@ -450,6 +450,7 @@ def run_build_pipeline(
     jobs: int | None = None,
     artwork_options: ArtworkOptions | None = None,
     keys_path: Path | None = None,
+    eboot_only: bool = False,
     log_cb=None,
 ) -> Path:
     """Build full PS5 FSELF, offline shader cache, INI config, 4K BC7 artwork, and PS prompts."""
@@ -458,7 +459,11 @@ def run_build_pipeline(
             log_cb(msg)
 
     using_custom_title = title_dir.resolve() != default_title_dir().resolve()
-    sub_cwd = (title_dir / ".work") if using_custom_title else writable_work_root()
+    env_work = os.environ.get(f"{ENV_PREFIX}_WORK_ROOT", "").strip() or os.environ.get("PORT_WORK_ROOT", "").strip()
+    if env_work:
+        sub_cwd = Path(env_work).expanduser()
+    else:
+        sub_cwd = (title_dir / ".work") if using_custom_title else writable_work_root()
     sub_cwd.mkdir(parents=True, exist_ok=True)
     resolved_prompts_dir = (
         prompts_dir
@@ -514,14 +519,16 @@ def run_build_pipeline(
     ]
     if jobs:
         build_cmd.extend(["--jobs", str(jobs)])
-    if not include_shaders:
+    if eboot_only:
+        build_cmd.append("--eboot-only")
+    elif not include_shaders:
         build_cmd.append("--skip-shader-prewarm")
     _run_logged(build_cmd, cwd=sub_cwd, env=env, log_cb=log_cb)
 
     xlate_id_hex: str | None = None
     packed_romfs_dir = title_dir / "game" / "romfs"
     staged_exefs_dir = title_dir / "game" / "exefs"
-    if include_shaders and (packed_romfs_dir / "romfs.bin").is_file() and (packed_romfs_dir / "index.json").is_file():
+    if (not eboot_only) and include_shaders and (packed_romfs_dir / "romfs.bin").is_file() and (packed_romfs_dir / "index.json").is_file():
         xlate_dir = XLATE_BIN.parent if XLATE_BIN.is_file() else (sub_cwd / "build" / "xlate")
         _log(f"Preparing offline PS5 shader cache in {resolved_shaders_dir}...")
         shader_cmd = [

@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -111,6 +112,40 @@ void port_ps5_klog_signal_safe(const char *msg) {
     }
 }
 
+void eow_ps5_log_fatal(const char *fmt, ...) {
+    (void)mkdir("/data/eow-ps5", 0777);
+    (void)mkdir("/data/eow-ps5/logs", 0777);
+    int fd = open("/data/eow-ps5/logs/crash.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd < 0) return;
+    char buf[1024];
+    int n = snprintf(buf, sizeof(buf), "FATAL: ");
+    if (n > 0 && (size_t)n < sizeof(buf)) {
+        va_list ap;
+        va_start(ap, fmt);
+        int m = vsnprintf(buf + n, sizeof(buf) - (size_t)n, fmt, ap);
+        va_end(ap);
+        if (m > 0) {
+            size_t total = (size_t)n + (size_t)m;
+            if (total >= sizeof(buf) - 1) total = sizeof(buf) - 2;
+            if (total == 0 || buf[total - 1] != '\n') buf[total++] = '\n';
+            (void)write(fd, buf, total);
+        }
+    }
+    close(fd);
+}
+
+static int eow_mount_parent_exists(const char *path) {
+    static const char *const k_mounts[] = { "/mnt/ext1", "/mnt/ext0", "/mnt/usb0" };
+    struct stat st;
+    for (size_t i = 0; i < sizeof(k_mounts) / sizeof(k_mounts[0]); i++) {
+        size_t len = strlen(k_mounts[i]);
+        if (strncmp(path, k_mounts[i], len) == 0 && (path[len] == '/' || path[len] == '\0')) {
+            return (stat(k_mounts[i], &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0;
+        }
+    }
+    return 1;
+}
+
 const char *port_ps5_data_root(void) {
     static char g_root[256];
     if (g_root[0]) return g_root;
@@ -129,7 +164,7 @@ const char *port_ps5_data_root(void) {
             while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ')) {
                 buf[--n] = '\0';
             }
-            if (n > 0 && buf[0] == '/') {
+            if (n > 0 && buf[0] == '/' && eow_mount_parent_exists(buf)) {
                 snprintf(g_root, sizeof(g_root), "%s", buf);
                 fclose(f);
                 return g_root;
@@ -403,7 +438,9 @@ void plat_init(void) {
         (void)mkdir("/data/eow-ps5/logs", 0777);
         char vflag[320];
         snprintf(vflag, sizeof(vflag), "%s/verbose.flag", root);
-        int verbose = (getenv("EOWRECOMP_VERBOSE_LOG") != NULL) || (access(vflag, F_OK) == 0);
+        int verbose = (getenv("EOWRECOMP_VERBOSE_LOG") != NULL) ||
+                      (access(vflag, F_OK) == 0) ||
+                      (access("/data/eow-ps5/verbose.flag", F_OK) == 0);
         const char *log_target = verbose
                                      ? "/data/eow-ps5/logs/verbose.log"
                                      : "/dev/null";
@@ -419,6 +456,8 @@ void plat_init(void) {
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = eow_crash_sig_handler;
     sa.sa_flags = SA_SIGINFO;
+    /* NOTE: SIGSEGV and SIGBUS are owned by ps5/port_mem_ps5.c for 64 KiB lazy
+     * demand-commit of the guest VA window (0x7000000000..); never override them here. */
     (void)signal(SIGSYS, SIG_IGN);
     (void)sigaction(SIGILL, &sa, NULL);
     (void)sigaction(SIGABRT, &sa, NULL);

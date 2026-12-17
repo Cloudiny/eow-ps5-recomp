@@ -138,10 +138,7 @@ if [ -z "${{{ENV_PREFIX}_PS5_SDK_SRC:-}}" ] && [ -d "$SHARE_ROOT/third_party/ps5
 fi
 
 if [ "$#" -eq 0 ]; then
-    exec python3 -m builder.gui
-elif [ "$1" = "--gui" ]; then
-    shift
-    exec python3 -m builder.gui "$@"
+    exec python3 -m builder.cli --help
 else
     exec python3 -m builder.cli "$@"
 fi
@@ -193,6 +190,8 @@ def stage_appdir(
 
     for dir_name in ("builder", "scripts", "ps5"):
         _copy_clean_tree(PROJECT_ROOT / dir_name, share_root / dir_name)
+    # Headless port release (PORT_CONTRACT.md): omit standalone GUI from the AppImage.
+    (share_root / "builder" / "gui.py").unlink(missing_ok=True)
 
     ufs2_src = PROJECT_ROOT / "tools" / "ufs2tool"
     if ufs2_src.is_dir():
@@ -202,6 +201,19 @@ def stage_appdir(
     if upstream_src.is_dir():
         (share_root / "third_party").mkdir(parents=True, exist_ok=True)
         _copy_clean_tree(upstream_src, share_root / "third_party" / "upstream")
+
+    # Bundle open-source DejaVuSans.ttf so HLE shared-font service boots inside PS5RecompHub-v2
+    # even when the container/WSL2 image does not ship fonts-dejavu-core.
+    for font_src in (
+        PROJECT_ROOT / "ps5" / "DejaVuSans.ttf",
+        Path("/usr/share/fonts/TTF/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"),
+    ):
+        if font_src.is_file():
+            shutil.copy2(font_src, share_root / "ps5" / "DejaVuSans.ttf")
+            break
 
     shutil.copy2(PROJECT_ROOT / "port_config.json", share_root / "port_config.json")
     (share_root / "docs").mkdir(parents=True, exist_ok=True)

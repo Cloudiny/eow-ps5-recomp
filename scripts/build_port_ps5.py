@@ -1191,7 +1191,11 @@ def run_eow_codegen(
         raise FileNotFoundError(f"Missing EoWRecomp HLE symbols list: {hle_txt}")
 
     py = python_bin or sys.executable
-    env = _upstream_python_env([UPSTREAM_TOOLS])
+    py_paths = [UPSTREAM_TOOLS]
+    for dep_dir in (PROJECT_ROOT / "pydeps", PROJECT_ROOT / "_pydeps"):
+        if dep_dir.is_dir():
+            py_paths.append(dep_dir)
+    env = _upstream_python_env(py_paths)
     mods: dict[str, list[Path]] = {}
 
     for mod_name, base_addr in EOW_MODULES:
@@ -1401,6 +1405,7 @@ def bundle_system_font(out_dir: Path) -> Path | None:
     if dst.is_file() and dst.stat().st_size > 0:
         return dst
     candidates = (
+        PROJECT_ROOT / "ps5" / "DejaVuSans.ttf",
         Path("/usr/share/fonts/TTF/DejaVuSans.ttf"),
         Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
         Path("/usr/share/fonts/dejavu/DejaVuSans.ttf"),
@@ -1412,8 +1417,10 @@ def bundle_system_font(out_dir: Path) -> Path | None:
             shutil.copy2(src, dst)
             print(f"[font] Bundled {src} -> {dst}")
             return dst
-    print("[warn] DejaVuSans.ttf not found on host; install ttf-dejavu so HLE font service can load.", file=sys.stderr)
-    return None
+    raise FileNotFoundError(
+        "DejaVuSans.ttf not found (checked bundled ps5/DejaVuSans.ttf and /usr/share/fonts); "
+        "install ttf-dejavu / fonts-dejavu-core so HLE font service can boot on PS5."
+    )
 
 
 def pack_shader_cache(spv_dir: Path, pack_path: Path) -> int:
@@ -1461,9 +1468,9 @@ def prewarm_eow_shaders(
     prewarm_src = PROJECT_ROOT / "scripts" / "eow_shader_prewarm.c"
     if not prewarm_src.is_file():
         return None
-    clang = shutil.which("clang")
+    clang = shutil.which("clang") or (str(TOOLS_DIR / "clang") if (TOOLS_DIR / "clang").is_file() else None)
     if not clang:
-        print("[warn] Host 'clang' not found; skipping offline shader pre-warm.", file=sys.stderr)
+        print("[warn] Clang not found on PATH or ps5-sdk/tools/bin; skipping offline shader pre-warm.", file=sys.stderr)
         return None
 
     inc_dir = build_dir / "inc"
@@ -1501,7 +1508,6 @@ def prewarm_eow_shaders(
             *shaderc_flags,
             "-lpthread",
             "-lm",
-            "-lz",
             "-lzstd",
             "-o",
             str(prewarm_bin),
@@ -1545,17 +1551,45 @@ def prewarm_eow_shaders(
     return None
 
 
+def stage_eow_exefs(exefs_dir: Path, out_dir: Path) -> Path:
+    """Stage ExeFS modules into out_dir/game/exefs/ for PS5RecompHub loose & .ffpkg deployment."""
+    dst_dir = out_dir / "game" / "exefs"
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    staged = 0
+    for src in sorted(exefs_dir.iterdir()):
+        if not src.is_file():
+            continue
+        dst = dst_dir / src.name
+        if dst.is_file() and dst.stat().st_size == src.stat().st_size and dst.stat().st_mtime >= src.stat().st_mtime:
+            staged += 1
+            continue
+        dst.unlink(missing_ok=True)
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
+        staged += 1
+    print(f"[exefs] Staged {staged} ExeFS files -> {dst_dir}")
+    return dst_dir
+
+
 def build_eow_romfs_bin(romfs_dir: Path, build_dir: Path, out_dir: Path) -> Path | None:
-    """Build Nintendo Switch RomFS image (out_dir/romfs.bin) from loose romfs/ using upstream romfs_build.c."""
-    out_bin = out_dir / "romfs.bin"
+    """Build Nintendo Switch RomFS image (out_dir/game/romfs.bin) from loose romfs/ using upstream romfs_build.c."""
+    out_bin = out_dir / "game" / "romfs.bin"
+    out_bin.parent.mkdir(parents=True, exist_ok=True)
+    legacy_top = out_dir / "romfs.bin"
+    if not out_bin.is_file() and legacy_top.is_file() and legacy_top.stat().st_size > 1024 * 1024:
+        os.replace(legacy_top, out_bin)
+        print(f"[romfs] Migrated existing {legacy_top} -> {out_bin} ({out_bin.stat().st_size / (1024**3):.2f} GiB)")
+        return out_bin
     if out_bin.is_file() and out_bin.stat().st_size > 1024 * 1024:
+        legacy_top.unlink(missing_ok=True)
         print(f"[romfs] Reusing existing {out_bin} ({out_bin.stat().st_size / (1024**3):.2f} GiB)")
         return out_bin
 
     # If user already has romfs.bin next to romfs/, link/copy it directly.
     sibling_bin = romfs_dir.parent / "romfs.bin"
     if sibling_bin.is_file() and sibling_bin.stat().st_size > 1024 * 1024:
-        out_bin.parent.mkdir(parents=True, exist_ok=True)
         try:
             os.link(sibling_bin, out_bin)
         except OSError:
@@ -1599,7 +1633,7 @@ def build_eow_romfs_bin(romfs_dir: Path, build_dir: Path, out_dir: Path) -> Path
 
     print(f"[romfs] Packing loose {romfs_dir} -> {out_bin} ...")
     t0 = time.monotonic()
-    tmp_bin = out_dir / "romfs.bin.tmp"
+    tmp_bin = out_bin.parent / "romfs.bin.tmp"
     tmp_bin.unlink(missing_ok=True)
     res = subprocess.run([str(tool_bin), str(romfs_dir), str(tmp_bin)], check=False)
     if res.returncode != 0 or not tmp_bin.is_file():
@@ -1618,6 +1652,7 @@ def build_eow_port(
     force_lift: bool = False,
     storage_root: str = "/mnt/ext1",
     skip_shader_prewarm: bool = False,
+    eboot_only: bool = False,
 ) -> Path:
     """End-to-end EoWRecomp PS5 build: lift 4 NSO modules -> ninja cross-compile -> static link signed FSELF."""
     t0 = time.monotonic()
@@ -1681,19 +1716,23 @@ def build_eow_port(
         storage_root=storage_root,
     )
     bundle_system_font(resolved_out)
-    if mode == "vulkan" and base_romfs is not None and base_romfs.is_dir():
-        build_eow_romfs_bin(base_romfs, build_dir, resolved_out)
-        ps_keep = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "Keep.arc"
-        ps_main = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "GameMain.arc"
-        ps_pic = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "Pictogram.bffnt"
-        if not (ps_keep.is_file() and ps_main.is_file() and ps_pic.is_file()):
-            try:
-                import eow_ps_prompts
-                eow_ps_prompts.generate_eow_ps_prompts(base_romfs, resolved_out)
-            except Exception as exc:
-                print(f"[warn] DualSense button prompt overlay skipped: {exc}", file=sys.stderr)
-        if not skip_shader_prewarm:
-            prewarm_eow_shaders(base_romfs, build_dir, work_root, resolved_out, job_count)
+    if not eboot_only:
+        stage_eow_exefs(exefs_dir, resolved_out)
+        if mode == "vulkan" and base_romfs is not None and base_romfs.is_dir():
+            build_eow_romfs_bin(base_romfs, build_dir, resolved_out)
+            ps_keep = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "Keep.arc"
+            ps_main = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "GameMain.arc"
+            ps_pic = resolved_out / "romfs-patches-ps" / "region_common" / "ui" / "Pictogram.bffnt"
+            if not (ps_keep.is_file() and ps_main.is_file() and ps_pic.is_file()):
+                try:
+                    import eow_ps_prompts
+                    eow_ps_prompts.generate_eow_ps_prompts(base_romfs, resolved_out)
+                except Exception as exc:
+                    print(f"[warn] DualSense button prompt overlay skipped: {exc}", file=sys.stderr)
+            if not skip_shader_prewarm:
+                prewarm_eow_shaders(base_romfs, build_dir, work_root, resolved_out, job_count)
+    else:
+        print("[fast-update] --eboot-only enabled: skipping game/exefs, romfs.bin, prompts, and shader prewarm.")
 
     eboot_size = eboot_bin.stat().st_size
     print(
@@ -1758,6 +1797,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--force-lift", action="store_true", help="Force re-running tools/gen.py and RomFS scan.")
     parser.add_argument("--skip-romfs-index", action="store_true", help="Skip RomFS scan and reuse/emit placeholder.")
     parser.add_argument("--skip-shader-prewarm", action="store_true", help="Skip offline host Maxwell->SPIR-V shader pre-warming.")
+    parser.add_argument("--eboot-only", action="store_true", help="Fast Update: build/sign eboot.bin only (skip romfs.bin, prompts, and shaders).")
     parser.add_argument("--pack-romfs", action=argparse.BooleanOptionalAction, default=None, help="Pack merged RomFS + ExeFS.")
     parser.add_argument("--include-dlc", action="store_true", help="Pack optional DLC into aoc-0/romfs.bin.")
     parser.add_argument("--storage", choices=SUPPORTED_STORAGE_ROOTS, default="/data", help="PS5 storage root.")
@@ -1787,6 +1827,7 @@ def main(argv: list[str] | None = None) -> int:
             force_lift=args.force_lift,
             storage_root=args.storage,
             skip_shader_prewarm=args.skip_shader_prewarm,
+            eboot_only=args.eboot_only,
         )
         return 0
     build_port(

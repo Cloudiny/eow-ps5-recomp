@@ -20,10 +20,14 @@ from builder.build_cancel import CANCELLED_PREFIX, BuildCancelled
 
 RESULT = f"{ENV_PREFIX}_RESULT "
 PROGRESS = f"{ENV_PREFIX}_PROGRESS "
-DISTRO = f"{APP_NAME}-v3"
-USER = re.sub(r"[^a-z0-9_-]", "", PORT_SLUG.lower()) or "ps5builder"
-MARKER = f"{USER}-builder-image-v3"
-MARKER_PATH = f"/etc/{USER}-builder-image"
+DISTRO = os.environ.get("PS5_UNIVERSAL_WSL_DISTRO", "").strip() or f"{APP_NAME}-v3"
+USER = (
+    os.environ.get("PS5_UNIVERSAL_WSL_USER", "").strip()
+    or re.sub(r"[^a-z0-9_-]", "", PORT_SLUG.lower())
+    or "ps5builder"
+)
+MARKER = os.environ.get("PS5_UNIVERSAL_WSL_MARKER", "").strip() or f"{USER}-builder-image-v3"
+MARKER_PATH = os.environ.get("PS5_UNIVERSAL_WSL_MARKER_PATH", "").strip() or f"/etc/{USER}-builder-image"
 ROOTFS = "wsl-rootfs.tar"
 
 _WSL_UNC_RE = re.compile(r"^[\\/]{2}(wsl\$|wsl\.localhost)[\\/]([^\\/]+)", re.IGNORECASE)

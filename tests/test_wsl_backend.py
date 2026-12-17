@@ -15,11 +15,27 @@ def test_wsl_backend_constants_for_eow() -> None:
     assert wsl_supervisor.MAGIC == "eow-build-session-v1"
 
 
-def test_wsl_entry_requires_ninja_and_clang() -> None:
+def test_wsl_entry_requires_ninja_and_gcc() -> None:
     assert "ninja" in wsl_entry.REQUIRED_WSL_TOOLS
-    assert "clang" in wsl_entry.REQUIRED_WSL_TOOLS
+    assert "gcc" in wsl_entry.REQUIRED_WSL_TOOLS
+    assert "g++" in wsl_entry.REQUIRED_WSL_TOOLS
     assert "dotnet" in wsl_entry.REQUIRED_WSL_TOOLS
     assert "spirv-val" in wsl_entry.REQUIRED_WSL_TOOLS
+    # PS5RecompHub-v2 provides gcc/g++ for host tools and ps5-kit clang for PS5 cross-compile.
+    assert "clang" not in wsl_entry.REQUIRED_WSL_TOOLS
+
+
+def test_headless_port_config_and_eboot_only_contract() -> None:
+    import json
+    from scripts import build_port_ps5
+
+    cfg = json.loads((Path(__file__).resolve().parents[1] / "port_config.json").read_text(encoding="utf-8"))
+    assert cfg["has_gui"] is False
+    assert cfg["headless"] is True
+    assert cfg["supports_framegen"] is False
+    assert cfg["supports_fps_hud"] is True
+    args = build_port_ps5.parse_args(["--game-dir", "/tmp/g", "--eboot-only"])
+    assert args.eboot_only is True
 
 
 def test_wsl_factory_setup_includes_eow_lifter_and_build_deps() -> None:

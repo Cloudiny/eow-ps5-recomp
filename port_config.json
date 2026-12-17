@@ -1,4 +1,5 @@
 {
+  "version": "0.1.6",
   "slug": "eow",
   "title": "The Legend of Zelda: Echoes of Wisdom",
   "app_name": "PS5EowBuilder",
@@ -13,5 +14,12 @@
   "c_prefix": "eow",
   "scenario": "monolithic_platform",
   "code_base": "0x40000000",
-  "flexible_memory_bytes": 1073741824
+  "flexible_memory_bytes": 1073741824,
+  "has_gui": false,
+  "headless": true,
+  "supports_framegen": false,
+  "supports_fps_hud": true,
+  "supports_hud_position": false,
+  "supports_mods": false,
+  "gamebanana_game_id": 0
 }

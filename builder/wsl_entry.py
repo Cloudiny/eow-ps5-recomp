@@ -53,7 +53,6 @@ _PATH_KEYS: tuple[str, ...] = (
 REQUIRED_WSL_TOOLS: tuple[str, ...] = (
     "gcc",
     "g++",
-    "clang",
     "ninja",
     "zstd",
     "tar",
@@ -194,7 +193,8 @@ def dispatch(action: str, options: dict[str, Any]) -> Any:
     if "Microsoft.NETCore.App" not in runtimes:
         raise RuntimeError("Offline Linux image is missing .NET runtime.")
 
-    sdk = options.get("sdk_dir") or installed_sdk()
+    universal_sdk = os.environ.get("PS5_UNIVERSAL_SDK_DIR", "").strip()
+    sdk = options.get("sdk_dir") or (Path(universal_sdk) if universal_sdk else None) or installed_sdk()
     if sdk is None:
         raise RuntimeError("Bundled PS5 SDK is missing. Extract the entire release ZIP.")
     options["sdk_dir"] = sdk
@@ -202,11 +202,26 @@ def dispatch(action: str, options: dict[str, Any]) -> Any:
     os.environ[f"{ENV_PREFIX}_PS5_SDK_SRC"] = str(sdk)
     os.environ["PS5_SDK_SRC"] = str(sdk)
 
+    # Ensure bundled pydeps (unicorn/capstone) are visible to gen.py inside PS5RecompHub-v2.
+    extra_py = [str(p) for p in (PROJECT_ROOT / "pydeps", PROJECT_ROOT / "_pydeps") if p.is_dir()]
+    if extra_py:
+        for p in extra_py:
+            if p not in sys.path:
+                sys.path.insert(0, p)
+        cur_py = os.environ.get("PYTHONPATH", "")
+        os.environ["PYTHONPATH"] = os.pathsep.join(extra_py + ([cur_py] if cur_py else []))
+
     if action == "check":
         return cli.collect_readiness()
 
     os.environ["PYTHONUNBUFFERED"] = "1"
     title_dir: Path = options["title_dir"]
+    # Keep heavy intermediate C/object caches on fast WSL2 ext4 when title_dir is on /mnt/<drive>/ (9p NTFS).
+    if str(title_dir).startswith("/mnt/") and not os.environ.get(f"{ENV_PREFIX}_WORK_ROOT"):
+        ext4_work = Path.home() / ".cache" / f"{PORT_SLUG}-ps5-work"
+        ext4_work.mkdir(parents=True, exist_ok=True)
+        os.environ[f"{ENV_PREFIX}_WORK_ROOT"] = str(ext4_work)
+        os.environ["PORT_WORK_ROOT"] = str(ext4_work)
     raw_game = options.get("game_dir") or options.get("game_input")
     shaders_dir: Path | None = options.get("shaders_dir") or options.get("shader_cache_dir")
     prompts_dir: Path | None = options.get("prompts_dir")
@@ -214,6 +229,7 @@ def dispatch(action: str, options: dict[str, Any]) -> Any:
     storage_root = str(options.get("storage_root", "/mnt/ext1"))
     include_shaders = bool(options.get("include_shaders", True))
     include_prompts = bool(options.get("include_prompts", True))
+    eboot_only = bool(options.get("eboot_only", False))
     out_ffpkg = options.get("out_ffpkg") or options.get("ffpkg_out")
 
     def _log_build(line: str) -> None:
@@ -256,7 +272,7 @@ def dispatch(action: str, options: dict[str, Any]) -> Any:
         )
         return convert("-w", pkg_path)
 
-    _emit_progress(15, f"[2/7] Running {APP_NAME} PS5 build pipeline...")
+    _emit_progress(15, f"[2/7] Running {APP_NAME} PS5 build pipeline{' (Fast Update eboot_only)' if eboot_only else ''}...")
     eboot = cli.run_build_pipeline(
         game_dir=resolved_game,
         title_dir=title_dir,
@@ -264,18 +280,19 @@ def dispatch(action: str, options: dict[str, Any]) -> Any:
         hz=int(options.get("hz", DEFAULT_FPS_CAP)),
         frame_gen=str(options.get("frame_gen", "off")),
         storage_root=storage_root,
-        include_prompts=include_prompts,
+        include_prompts=include_prompts and not eboot_only,
         prompts_layout=prompts_layout,
         prompts_dir=prompts_dir,
-        include_shaders=include_shaders,
+        include_shaders=include_shaders and not eboot_only,
         shaders_dir=shaders_dir,
         jobs=options.get("jobs"),
         artwork_options=_artwork_options_from_dict(options),
         keys_path=options.get("keys_path"),
+        eboot_only=eboot_only,
         log_cb=_log_build,
     )
 
-    if options.get("pack_ffpkg"):
+    if options.get("pack_ffpkg") and not eboot_only:
         _emit_progress(84, "[ffpkg] Packing All-in-One UFS2 .ffpkg...")
         resolved_prompts = prompts_dir or _resolve_prompts_dir(title_dir, prompts_layout)
         resolved_shaders: Path | None = None
