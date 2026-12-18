@@ -13,7 +13,7 @@ Native PlayStation 5 (Fat / Slim / Pro) static recompilation port of ***The Lege
 ## Quick Start — Desktop Builder (Windows 10/11 & Linux)
 
 - **Windows 10 / 11:** Download and launch **[`PS5RecompHub` (`Cloudiny/ps5-recomp-windows`)](https://github.com/Cloudiny/ps5-recomp-windows/releases)** (one universal offline WSL2 + `ps5-kit-v1` hub for all Cloudiny PS5 ports), select **`PPSA99203` — The Legend of Zelda: Echoes of Wisdom**, and click **Launch →**.
-- **Linux (`x86_64`):** Download **`PS5EowBuilder-v0.1.8-linux-x64.AppImage`** from [Releases](https://github.com/Cloudiny/eow-ps5-recomp/releases) (or launch it through [`PS5RecompHub`](https://github.com/Cloudiny/ps5-recomp-windows/releases)).
+- **Linux (`x86_64`):** Download **`PS5EowBuilder-v0.1.9-linux-x64.AppImage`** from [Releases](https://github.com/Cloudiny/eow-ps5-recomp/releases) (or launch it through [`PS5RecompHub`](https://github.com/Cloudiny/ps5-recomp-windows/releases)).
 
 > **ES:** En **Windows 10/11**, usa el hub universal **[`PS5RecompHub`](https://github.com/Cloudiny/ps5-recomp-windows/releases)**, elige **`PPSA99203`** y haz clic en **Launch →** (descarga y verifica por SHA-256 el `.AppImage` de este repositorio automáticamente). En **Linux**, ejecuta directamente el `.AppImage` de [Releases](https://github.com/Cloudiny/eow-ps5-recomp/releases) o ábrelo desde el mismo hub.
 
@@ -167,8 +167,8 @@ The AppImage bundles the GUI (`PyQt6`), CLI, EoW build/prompt scripts, vendored 
    - `--out <path>`: write the `.AppImage` (and `.sha256`) to a custom path.
 
 Output:
-- `out/PS5EowBuilder-v0.1.8-linux-x64.AppImage`
-- `out/PS5EowBuilder-v0.1.8-linux-x64.AppImage.sha256`
+- `out/PS5EowBuilder-v0.1.9-linux-x64.AppImage`
+- `out/PS5EowBuilder-v0.1.9-linux-x64.AppImage.sha256`
 
 ---
 
@@ -188,7 +188,7 @@ This port no longer distributes a separate heavy Windows ZIP per game. Instead, 
 
 ```bash
 # From the AppImage
-./out/PS5EowBuilder-v0.1.8-linux-x64.AppImage
+./out/PS5EowBuilder-v0.1.9-linux-x64.AppImage
 
 # Or directly from source
 python3 -m builder.gui
@@ -198,10 +198,10 @@ python3 -m builder.gui
 
 ```bash
 # Check local environment & dependencies
-./out/PS5EowBuilder-v0.1.8-linux-x64.AppImage --check
+./out/PS5EowBuilder-v0.1.9-linux-x64.AppImage --check
 
 # Full build from your decrypted game dump (extracted exefs/ + romfs/ folder or decrypted archive)
-./out/PS5EowBuilder-v0.1.8-linux-x64.AppImage \
+./out/PS5EowBuilder-v0.1.9-linux-x64.AppImage \
     --build \
     --game-dir "/path/to/EchoesOfWisdom" \
     --title-dir "/path/to/Out-PS5" \
@@ -209,14 +209,14 @@ python3 -m builder.gui
     --res 1920x1080
 
 # Pack an all-in-one ShadowMountPlus .ffpkg (verified with fsck_ufs -nf)
-./out/PS5EowBuilder-v0.1.8-linux-x64.AppImage \
+./out/PS5EowBuilder-v0.1.9-linux-x64.AppImage \
     --build-ffpkg \
     --game-dir "/path/to/EchoesOfWisdom" \
     --title-dir "/path/to/Out-PS5" \
     --ffpkg-out "/path/to/PPSA99203.ffpkg"
 
 # Or deploy directly to your PS5 over passive FTP (save-safe: never touches saves/)
-./out/PS5EowBuilder-v0.1.8-linux-x64.AppImage \
+./out/PS5EowBuilder-v0.1.9-linux-x64.AppImage \
     --deploy-ftp <PS5_IP> \
     --title-dir "/path/to/Out-PS5" \
     --storage /mnt/ext1

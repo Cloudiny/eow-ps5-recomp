@@ -202,18 +202,34 @@ def stage_appdir(
         (share_root / "third_party").mkdir(parents=True, exist_ok=True)
         _copy_clean_tree(upstream_src, share_root / "third_party" / "upstream")
 
-    # Bundle open-source DejaVuSans.ttf so HLE shared-font service boots inside PS5RecompHub-v2
-    # even when the container/WSL2 image does not ship fonts-dejavu-core.
-    for font_src in (
-        PROJECT_ROOT / "ps5" / "DejaVuSans.ttf",
-        Path("/usr/share/fonts/TTF/DejaVuSans.ttf"),
-        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-        Path("/usr/share/fonts/dejavu/DejaVuSans.ttf"),
-        Path("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"),
+    # Bundle open-source DejaVuSans.ttf + DejaVuSans-Bold.ttf so HLE shared-font service
+    # and DualSense button prompt rendering (L1/R1/L2/R2) work inside PS5RecompHub-v2.
+    for dst_name, candidates in (
+        (
+            "DejaVuSans.ttf",
+            (
+                PROJECT_ROOT / "ps5" / "DejaVuSans.ttf",
+                Path("/usr/share/fonts/TTF/DejaVuSans.ttf"),
+                Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+                Path("/usr/share/fonts/dejavu/DejaVuSans.ttf"),
+                Path("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"),
+            ),
+        ),
+        (
+            "DejaVuSans-Bold.ttf",
+            (
+                PROJECT_ROOT / "ps5" / "DejaVuSans-Bold.ttf",
+                Path("/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"),
+                Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+                Path("/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf"),
+                Path("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf"),
+            ),
+        ),
     ):
-        if font_src.is_file():
-            shutil.copy2(font_src, share_root / "ps5" / "DejaVuSans.ttf")
-            break
+        for font_src in candidates:
+            if font_src.is_file():
+                shutil.copy2(font_src, share_root / "ps5" / dst_name)
+                break
 
     shutil.copy2(PROJECT_ROOT / "port_config.json", share_root / "port_config.json")
     (share_root / "docs").mkdir(parents=True, exist_ok=True)

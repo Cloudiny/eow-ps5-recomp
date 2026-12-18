@@ -37,10 +37,16 @@ BUTTON_SPECS = {
     "ButtonMinus_00^w": ("touchpad", (245, 245, 248, 255)),
 }
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
 FONT_CANDIDATES = (
+    str(PROJECT_ROOT / "ps5" / "DejaVuSans-Bold.ttf"),
+    str(PROJECT_ROOT / "ps5" / "DejaVuSans.ttf"),
     "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 )
 
 
@@ -48,7 +54,10 @@ def _load_bold_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     for p in FONT_CANDIDATES:
         if Path(p).is_file():
             return ImageFont.truetype(p, size)
-    return ImageFont.load_default()
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def render_ps_button(kind: str, accent: tuple[int, int, int, int], size: int = 48) -> Image.Image:
