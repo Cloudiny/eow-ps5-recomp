@@ -150,6 +150,8 @@ def generate_ps5_ini(
         "",
         "[input]",
         "pad_prompts = playstation",
+        "prompts = playstation",
+        "sync_shaders = smart",
         "",
         "[files]",
         f"# romfs_dir = {data_root}/game/romfs" if packed_romfs else f"romfs_dir = {data_root}/game/romfs",

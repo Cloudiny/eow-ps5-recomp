@@ -24,7 +24,12 @@ Settings g_settings = {
     .show_fps = false,
     .vsync = true,
     .fps_limit = 60,
+#ifdef __PROSPERO__
+    .sync_shaders = SHADER_SMART,
+    .prompts = PROMPTS_PLAYSTATION,
+#else
     .sync_shaders = SHADER_SYNC,
+#endif
     .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows)
 };
 
