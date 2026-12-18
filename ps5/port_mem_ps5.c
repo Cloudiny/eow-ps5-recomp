@@ -572,6 +572,14 @@ static void ps5_fault_signal_handler(int sig, siginfo_t *si, void *uctx) {
         }
     }
 
+    char msg[192];
+    snprintf(
+        msg, sizeof(msg),
+        "[" PORT_DATA_SLUG "] FATAL signal=%d addr=0x%llx rip=0x%llx err=0x%llx\n",
+        sig, (unsigned long long)fault_addr, (unsigned long long)rip, (unsigned long long)mc_err
+    );
+    port_ps5_klog_signal_safe(msg);
+
     void (*chook)(const PlatCrash *) = __atomic_load_n(&g_crash_hook, __ATOMIC_ACQUIRE);
     if (chook) {
         Dl_info at;
@@ -586,6 +594,7 @@ static void ps5_fault_signal_handler(int sig, siginfo_t *si, void *uctx) {
         c.what = (sig == SIGSEGV) ? "access violation"
                : (sig == SIGBUS)  ? "bus error"
                : (sig == SIGILL)  ? "illegal instruction"
+               : (sig == SIGABRT) ? "abort"
                                   : "arithmetic exception";
         c.code = (uint32_t)sig;
         c.rip = rip;
@@ -601,13 +610,6 @@ static void ps5_fault_signal_handler(int sig, siginfo_t *si, void *uctx) {
         chook(&c);
     }
 
-    char msg[192];
-    snprintf(
-        msg, sizeof(msg),
-        "[" PORT_DATA_SLUG "] FATAL signal=%d addr=0x%llx rip=0x%llx err=0x%llx\n",
-        sig, (unsigned long long)fault_addr, (unsigned long long)rip, (unsigned long long)mc_err
-    );
-    port_ps5_klog_signal_safe(msg);
     _exit(128 + sig);
 }
 
