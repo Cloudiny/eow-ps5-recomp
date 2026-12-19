@@ -126,6 +126,10 @@ bool g_host_query_reset;
 static bool g_fault_ext;
 // After VK_ERROR_DEVICE_LOST: what the driver says faulted (VK_EXT_device_fault), into the log.
 void vk_device_fault_report(void) {
+#ifdef __PROSPERO__
+    extern void eow_ps5_log_fatal(const char *fmt, ...);
+    eow_ps5_log_fatal("vk_device_fault_report triggered (VK_ERROR_DEVICE_LOST)");
+#endif
     static int once;
     if (once++ || !g_fault_ext) return;
     PFN_vkGetDeviceFaultInfoEXT get = (PFN_vkGetDeviceFaultInfoEXT)vkGetDeviceProcAddr(g_vk.dev, "vkGetDeviceFaultInfoEXT");
@@ -170,6 +174,11 @@ static void create_device(void) {
     bool fault = has_ext(ep, ne, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);  // device-lost diagnostics (vk_device_fault_report)
     if (fault) ext[n_ext++] = VK_EXT_DEVICE_FAULT_EXTENSION_NAME;
     g_fault_ext = fault;
+    // Dynamic depth/stencil test enables (core 1.3) with a fragment shader writing depth/stencil make RADV
+    // use a PS epilog, but RADV creates its epilog cache only when VK_EXT_extended_dynamic_state is enabled
+    // (upstream a08e159: prevents SIGSEGV in radv_shader_part_cache_get at void rift draws).
+    bool eds = has_ext(ep, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+    if (eds) ext[n_ext++] = VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME;
 
     // features the backend relies on (all present on current desktop drivers)
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT have_placed = {
@@ -207,7 +216,11 @@ static void create_device(void) {
                                             .storageBuffer16BitAccess = VK_TRUE, .pNext = &f12};
     VkPhysicalDeviceFaultFeaturesEXT ff = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, .deviceFault = VK_TRUE,
                                            .pNext = &f11};
-    VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = fault ? (void *)&ff : (void *)&f11};
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT edsf = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT,
+        .extendedDynamicState = VK_TRUE, .pNext = fault ? (void *)&ff : (void *)&f11};
+    VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                   .pNext = eds ? (void *)&edsf : fault ? (void *)&ff : (void *)&f11};
     VkPhysicalDeviceFeatures *b = &f.features, *h = &have.features;
     b->independentBlend = h->independentBlend;
     b->dualSrcBlend = h->dualSrcBlend;
@@ -242,6 +255,10 @@ static void create_device(void) {
 
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.dev, .instance = g_vk.inst,
                                  .vulkanApiVersion = VK_API_VERSION_1_3};
+#ifdef __PROSPERO__
+    // Reduce VMA default 256 MiB large-heap blocks to 64 MiB to cut DMEM slack & fragmentation on PS5
+    ai.preferredLargeHeapBlockSize = 64u << 20;
+#endif
 #ifdef VK_NO_PROTOTYPES
     VmaVulkanFunctions vf = {.vkGetInstanceProcAddr = vkGetInstanceProcAddr, .vkGetDeviceProcAddr = vkGetDeviceProcAddr};
     ai.pVulkanFunctions = &vf;
@@ -257,6 +274,13 @@ static void create_device(void) {
     VK_CHECK(vkCreateCommandPool(g_vk.dev, &pi, NULL, &g_vk.pool));
 
     // pipeline cache: cache/vk_pipelines.bin (written by vk_pipeline_cache_save)
+#ifdef __PROSPERO__
+    // On PS5, Mesa RADV already persists compiled shaders to MESA_SHADER_CACHE_DIR
+    // (mesa_shader_cache_db). Keeping a VkPipelineCache in RAM duplicates every
+    // compiled pipeline (~150-200 KB each -> +500 MB heap) and vk_pipeline_cache_save()
+    // spikes another +256 MB malloc() every 30s, triggering OOM CE-108255-1 at ~33 min.
+    g_vk.pcache = VK_NULL_HANDLE;
+#else
     size_t sz = 0;
     void *data = NULL;
     // EOWRECOMP_NO_PIPELINE_CACHE=1: neither load nor save the cache (rules it out when pipeline builds take minutes)
@@ -276,10 +300,11 @@ static void create_device(void) {
         VK_CHECK(vkCreatePipelineCache(g_vk.dev, &pc, NULL, &g_vk.pcache));
     }
     free(data);
+#endif
 }
 
 void vk_pipeline_cache_save(void) {
-    if (getenv("EOWRECOMP_NO_PIPELINE_CACHE")) return;
+    if (!g_vk.pcache || getenv("EOWRECOMP_NO_PIPELINE_CACHE")) return;
     size_t sz = 0;
     if (vkGetPipelineCacheData(g_vk.dev, g_vk.pcache, &sz, NULL) != VK_SUCCESS || !sz) return;
     void *data = malloc(sz);

@@ -1021,7 +1021,13 @@ SERVICE("audren:u", audren_u) {
         r->fx = calloc(r->effects ? r->effects : 1, sizeof(Effect));
         renderer_open_output(r);
         r->event = kernel_create_event_pair(&r->event_w, &r->event_r);
-        pthread_create(&r->thread, NULL, renderer_tick, r);
+        {
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setstacksize(&attr, 512u << 10);
+            pthread_create(&r->thread, &attr, renderer_tick, r);
+            pthread_attr_destroy(&attr);
+        }
         audio_track(r, NULL);
         LOG("[audren] renderer %u Hz, %u samples/frame, %u voices, %u mixes, %u mix buffers, %u splitters, %u effects, "
             "revision %.4s (REV%d)\n", r->sample_rate, r->sample_count, r->voices, r->nmix, r->mix_buffers, r->splitters,
@@ -1241,7 +1247,13 @@ SERVICE("audout:u", audout_u) {
                 SDL_ResumeAudioStreamDevice(a->stream);
             }
         }
-        pthread_create(&a->thread, NULL, audout_thread, a);
+        {
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setstacksize(&attr, 512u << 10);
+            pthread_create(&a->thread, &attr, audout_thread, a);
+            pthread_attr_destroy(&attr);
+        }
         audio_track(NULL, a);
         IpcBuf *b = out_buf(req, 0);
         if (b && b->size) strncpy((char *)(uintptr_t)b->addr, "DeviceOut", b->size);

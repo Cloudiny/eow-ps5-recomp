@@ -516,18 +516,21 @@ static void ps5_fault_signal_handler(int sig, siginfo_t *si, void *uctx) {
     uintptr_t rip = uc ? (uintptr_t)uc->uc_mcontext.mc_rip : 0u;
 
     if (sig == SIGSEGV && fault_addr != 0) {
-        static _Thread_local uint64_t tl_last_addr = 0;
-        static _Thread_local uintptr_t tl_last_rip = 0;
-        static _Thread_local uint32_t tl_repeat_count = 0;
-        if (fault_addr == tl_last_addr && rip == tl_last_rip) {
-            ++tl_repeat_count;
+        static struct { uint32_t tid; uint64_t addr; uintptr_t rip; uint32_t cnt; } s_rep[64];
+        uint32_t tid = plat_thread_id();
+        uint32_t slot = tid & 63u;
+        uint32_t rep = 0u;
+        if (s_rep[slot].tid == tid && s_rep[slot].addr == fault_addr && s_rep[slot].rip == rip) {
+            rep = ++s_rep[slot].cnt;
         } else {
-            tl_last_addr = fault_addr;
-            tl_last_rip = rip;
-            tl_repeat_count = 0;
+            s_rep[slot].tid = tid;
+            s_rep[slot].addr = fault_addr;
+            s_rep[slot].rip = rip;
+            s_rep[slot].cnt = 0u;
+            rep = 0u;
         }
 
-        if (tl_repeat_count < 4u) {
+        if (rep < 4u) {
             /* 1) Lazy demand-commit MUST run BEFORE g_fault_hook (thaw_fault):
              *    thaw_fault checks plat_mem_state() == PLAT_PROT_RW and returns 1
              *    for watched ranges (stack/heap/alias), which would skip backing! */
@@ -551,7 +554,7 @@ static void ps5_fault_signal_handler(int sig, siginfo_t *si, void *uctx) {
                                 sync_hw_prot_locked(u_addr, u_addr + PORT_UNIT_64K);
                                 handled = 1;
                             }
-                        } else if (tl_repeat_count == 0u) {
+                        } else if (rep == 0u) {
                             /* Another thread may have just backed it while we waited. */
                             sync_hw_prot_locked(u_addr, u_addr + PORT_UNIT_64K);
                             handled = 1;

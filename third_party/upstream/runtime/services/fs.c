@@ -447,11 +447,41 @@ static void host_path(HostFs *fs, const char *p, char *out, size_t n) {
     snprintf(out, n, "%s%s%s", fs->root, p[0] == '/' ? "" : "/", p);
 }
 
-static uint32_t errno_result(void) {
-    if (errno == ENOENT || errno == ENOTDIR) return FS_PATH_NOT_FOUND;
-    if (errno == EEXIST) return FS_PATH_EXISTS;
-    if (errno == ENOTEMPTY) return FS_NOT_EMPTY;
+static uint32_t errno_result(const char *op, const char *path) {
+    int e = errno;
+    if (e == ENOENT || e == ENOTDIR) return FS_PATH_NOT_FOUND;
+    if (e == EEXIST) return FS_PATH_EXISTS;
+    if (e == ENOTEMPTY) return FS_NOT_EMPTY;
+#ifdef __PROSPERO__
+    extern void eow_ps5_log_fatal(const char *fmt, ...);
+    eow_ps5_log_fatal("[fs] %s('%s') failed errno=%d (%s) -> MAKE_RESULT(2, 4000)", op, path ? path : "", e, strerror(e));
+#else
+    LOG("[fs] %s('%s') failed errno=%d (%s) -> MAKE_RESULT(2, 4000)\n", op, path ? path : "", e, strerror(e));
+#endif
     return MAKE_RESULT(2, 4000);
+}
+
+static void file_close(Service *s) {
+    HostFile *f = s->state;
+    if (f) {
+        if (f->fd >= 0) close(f->fd);
+        free(f);
+        s->state = NULL;
+    }
+}
+
+static void directory_close(Service *s) {
+    HostDir *d = s->state;
+    if (d) {
+        if (d->d) closedir(d->d);
+        free(d);
+        s->state = NULL;
+    }
+}
+
+static void host_fs_close(Service *s) {
+    free(s->state);
+    s->state = NULL;
 }
 
 static void file(Service *s, IpcReq *req, IpcResp *resp) {
@@ -474,11 +504,11 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         IpcBuf *a = in_buf(req, 0);
         if (strstr(f->path, "savedata"))
             LOG("[save] write %s off %lld size %lld <- guest %llx\n", f->path, (long long)off, (long long)size, (unsigned long long)a->addr);
-        if (pwrite(f->fd, (void *)(uintptr_t)a->addr, (size_t)size, off) < 0) resp->result = errno_result();
+        if (pwrite(f->fd, (void *)(uintptr_t)a->addr, (size_t)size, off) < 0) resp->result = errno_result("pwrite", f->path);
         break;
     }
     case 2: fsync(f->fd); break;
-    case 3: if (ftruncate(f->fd, IN(int64_t, 0))) resp->result = errno_result(); break;
+    case 3: if (ftruncate(f->fd, IN(int64_t, 0))) resp->result = errno_result("ftruncate", f->path); break;
     case 4: {
         struct stat sb;
         fstat(f->fd, &sb);
@@ -561,18 +591,18 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     switch (req->cmd) {
     case 0: {  // CreateFile(option, size)
         int fd = open(p, O_CREAT | O_EXCL | O_RDWR, 0644);
-        if (fd < 0) { resp->result = errno_result(); break; }
-        if (ftruncate(fd, IN(int64_t, 8))) resp->result = errno_result();
+        if (fd < 0) { resp->result = errno_result("CreateFile", p); break; }
+        if (ftruncate(fd, IN(int64_t, 8))) resp->result = errno_result("CreateFile:ftruncate", p);
         close(fd);
         break;
     }
-    case 1: if (unlink(p)) resp->result = errno_result(); break;
-    case 2: if (mkdir(p, 0755)) resp->result = errno_result(); break;
-    case 3: if (rmdir(p)) resp->result = errno_result(); break;
-    case 4: if (rm_rf(p, false)) resp->result = errno_result(); break;
+    case 1: if (unlink(p)) resp->result = errno_result("unlink", p); break;
+    case 2: if (mkdir(p, 0755)) resp->result = errno_result("mkdir", p); break;
+    case 3: if (rmdir(p)) resp->result = errno_result("rmdir", p); break;
+    case 4: if (rm_rf(p, false)) resp->result = errno_result("rm_rf", p); break;
     case 5: case 6:
         host_path(fs, in_path(req, 1), p2, sizeof p2);
-        if (rename(p, p2)) resp->result = errno_result();
+        if (rename(p, p2)) resp->result = errno_result("rename", p);
         break;
     case 7: {  // GetEntryType
         struct stat sb;
@@ -584,21 +614,25 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     case 8: {  // OpenFile(mode)
         uint32_t mode = IN(uint32_t, 0);
         int fd = open(p, (mode & 2) ? O_RDWR : O_RDONLY);
-        if (fd < 0) { resp->result = errno_result(); break; }
+        if (fd < 0) { resp->result = errno_result("OpenFile", p); break; }
         HostFile *f = calloc(1, sizeof *f);
         f->fd = fd;
         strlcpy(f->path, p, sizeof f->path);
-        ipc_return_object(resp, service_new("IFile", file, f));
+        Service *sv = service_new("IFile", file, f);
+        sv->on_close = file_close;
+        ipc_return_object(resp, sv);
         break;
     }
     case 9: {  // OpenDirectory(mode)
         DIR *d = opendir(p);
-        if (!d) { resp->result = errno_result(); break; }
+        if (!d) { resp->result = errno_result("OpenDirectory", p); break; }
         HostDir *hd = calloc(1, sizeof *hd);
         hd->d = d;
         hd->mode = (int)IN(uint32_t, 0);
         snprintf(hd->path, sizeof hd->path, "%s", p);
-        ipc_return_object(resp, service_new("IDirectory", directory, hd));
+        Service *sv = service_new("IDirectory", directory, hd);
+        sv->on_close = directory_close;
+        ipc_return_object(resp, sv);
         break;
     }
     case 10: break;  // Commit
@@ -624,7 +658,9 @@ static Service *open_host_fs(const char *sub) {
         if (*q == '/') { *q = 0; mkdir(cmd, 0755); *q = '/'; }
     mkdir(cmd, 0755);
     LOG("[fs] mounted host directory %s\n", fs->root);
-    return service_new("IFileSystem", filesystem, fs);
+    Service *sv = service_new("IFileSystem", filesystem, fs);
+    sv->on_close = host_fs_close;
+    return sv;
 }
 
 // ------------------------------------------------------------------ fsp-srv

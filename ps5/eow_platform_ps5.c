@@ -75,6 +75,8 @@ extern int plat_mem_reserve(uint64_t addr, uint64_t n, int watch);
 extern int plat_mem_decommit(uint64_t addr, uint64_t n);
 extern int plat_mem_protect(uint64_t addr, uint64_t n, int prot);
 extern void plat_mem_fault_hook(int (*fn)(uint64_t addr));
+extern void plat_mem_info(float *used_mb, float *total_mb, float *proc_mb);
+extern int plat_mem_trim(void);
 
 /* Weak EoWRecomp hooks */
 extern uint64_t renderer_present_count(void) __attribute__((weak));
@@ -82,13 +84,25 @@ extern void kernel_dump_threads(void) __attribute__((weak));
 extern void kernel_unstick(void) __attribute__((weak));
 extern int kernel_sample_main_thread(pthread_t *out) __attribute__((weak));
 extern bool rt_fault_watch(uint64_t fault_addr, uint64_t host_pc) __attribute__((weak));
+extern void eow_nvn_shadow_stats(uint64_t *count, uint64_t *bytes) __attribute__((weak));
+extern int eow_vk_live_tex_count(void) __attribute__((weak));
+extern int eow_vk_chunk_count(void) __attribute__((weak));
+extern uint64_t eow_vk_pipe_count(void) __attribute__((weak));
 
 /* ---- Klog & multi-storage data root ---- */
 
 static int g_async_preempt = 0;
+static volatile int g_eow_log_fd = -1;
+static volatile int g_eow_clean_exit = 0;
 
 void port_ps5_set_async_preempt(int enabled) { g_async_preempt = enabled ? 1 : 0; }
 int port_ps5_get_async_preempt(void) { return g_async_preempt; }
+
+static void eow_ps5_atexit_log(void) {
+    if (__atomic_load_n(&g_eow_clean_exit, __ATOMIC_ACQUIRE)) return;
+    const char *msg = "[eow-ps5] UNEXPECTED atexit() triggered (non-clean exit)\n";
+    port_ps5_klog_signal_safe(msg);
+}
 
 void port_ps5_klog(const char *msg) {
     if (!msg) return;
@@ -103,6 +117,10 @@ void port_ps5_klog_signal_safe(const char *msg) {
     size_t len = 0;
     while (msg[len]) len++;
     if (len > 0) {
+        int efd = __atomic_load_n(&g_eow_log_fd, __ATOMIC_RELAXED);
+        if (efd >= 0) {
+            (void)write(efd, msg, len);
+        }
         int fd = open("/data/eow-ps5/logs/crash.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
         if (fd >= 0) {
             (void)write(fd, msg, len);
@@ -113,25 +131,67 @@ void port_ps5_klog_signal_safe(const char *msg) {
 }
 
 void eow_ps5_log_fatal(const char *fmt, ...) {
-    (void)mkdir("/data/eow-ps5", 0777);
-    (void)mkdir("/data/eow-ps5/logs", 0777);
-    int fd = open("/data/eow-ps5/logs/crash.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
-    if (fd < 0) return;
     char buf[1024];
     int n = snprintf(buf, sizeof(buf), "FATAL: ");
+    size_t total = 0;
     if (n > 0 && (size_t)n < sizeof(buf)) {
         va_list ap;
         va_start(ap, fmt);
         int m = vsnprintf(buf + n, sizeof(buf) - (size_t)n, fmt, ap);
         va_end(ap);
         if (m > 0) {
-            size_t total = (size_t)n + (size_t)m;
+            total = (size_t)n + (size_t)m;
             if (total >= sizeof(buf) - 1) total = sizeof(buf) - 2;
             if (total == 0 || buf[total - 1] != '\n') buf[total++] = '\n';
-            (void)write(fd, buf, total);
         }
     }
+    if (total > 0) {
+        int efd = __atomic_load_n(&g_eow_log_fd, __ATOMIC_RELAXED);
+        if (efd >= 0) {
+            (void)write(efd, buf, total);
+        }
+        (void)mkdir("/data/eow-ps5", 0777);
+        (void)mkdir("/data/eow-ps5/logs", 0777);
+        int fd = open("/data/eow-ps5/logs/crash.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (fd >= 0) {
+            (void)write(fd, buf, total);
+            close(fd);
+        }
+    }
+}
+
+void eow_ps5_vk_diag(const char *fmt, ...) {
+    static int diag_lines = 0;
+    int idx = __atomic_fetch_add(&diag_lines, 1, __ATOMIC_RELAXED);
+    if (idx >= 200) return;
+    (void)mkdir("/data/eow-ps5", 0777);
+    (void)mkdir("/data/eow-ps5/logs", 0777);
+    int flags = O_WRONLY | O_CREAT | (idx == 0 ? O_TRUNC : O_APPEND);
+    int fd = open("/data/eow-ps5/logs/vk_diag.log", flags, 0666);
+    if (fd < 0) return;
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        size_t len = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
+        (void)write(fd, buf, len);
+    }
     close(fd);
+}
+
+void eow_ps5_thread_altstack(void) {
+    stack_t cur;
+    if (sigaltstack(NULL, &cur) == 0 && !(cur.ss_flags & SS_DISABLE)) return;
+    size_t sz = 64u * 1024u;
+    void *sp = calloc(1, sz);
+    if (!sp) return;
+    stack_t ss;
+    ss.ss_sp = sp;
+    ss.ss_size = sz;
+    ss.ss_flags = 0;
+    (void)sigaltstack(&ss, NULL);
 }
 
 static int eow_mount_parent_exists(const char *path) {
@@ -380,12 +440,7 @@ static void eow_crash_sig_handler(int sig, siginfo_t *si, void *uctx) {
                      (unsigned long long)rip,
                      (unsigned long long)(rip >= 0x400000ull ? rip - 0x400000ull : rip));
     if (n > 0) {
-        int fd = open("/data/eow-ps5/logs/crash.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
-        if (fd >= 0) {
-            (void)write(fd, buf, (size_t)n);
-            close(fd);
-        }
-        (void)write(STDERR_FILENO, buf, (size_t)n);
+        port_ps5_klog_signal_safe(buf);
     }
     _exit(128 + sig);
 }
@@ -427,9 +482,9 @@ void plat_init(void) {
         snprintf(mesa_path, sizeof(mesa_path), "%s/mesa-cache", root);
         (void)mkdir(mesa_path, 0777);
         setenv("MESA_SHADER_CACHE_DIR", mesa_path, 0);
-        /* 4 background RADV pipeline workers keep new-area compilation fast without
-         * exhausting PS5 FMEM (~700 MiB free). */
-        setenv("EOWRECOMP_SHADER_THREADS", "4", 0);
+        /* 2 background RADV pipeline workers keep new-area compilation responsive while
+         * halving Mesa/RADV compiler FMEM usage (~700 MiB FMEM budget on PS5). */
+        setenv("EOWRECOMP_SHADER_THREADS", "2", 0);
         /* Redirect stdout/stderr to /dev/null unless EOWRECOMP_VERBOSE_LOG=1 is set:
          * PS5 libc's stderr flushes synchronously on every fprintf(), causing 700-1800ms
          * VFS stalls during [audren]/[shader]/[vk] log bursts. Heartbeat telemetry is
@@ -459,8 +514,11 @@ void plat_init(void) {
     /* NOTE: SIGSEGV and SIGBUS are owned by ps5/port_mem_ps5.c for 64 KiB lazy
      * demand-commit of the guest VA window (0x7000000000..); never override them here. */
     (void)signal(SIGSYS, SIG_IGN);
+    (void)signal(SIGPIPE, SIG_IGN);
     (void)sigaction(SIGILL, &sa, NULL);
     (void)sigaction(SIGABRT, &sa, NULL);
+    (void)sigaction(SIGTRAP, &sa, NULL);
+    (void)atexit(eow_ps5_atexit_log);
     struct sigaction sa_rip;
     memset(&sa_rip, 0, sizeof(sa_rip));
     sa_rip.sa_sigaction = eow_rip_sig_handler;
@@ -486,6 +544,7 @@ void plat_exec(char *const argv[]) {
 }
 
 void plat_terminate(void) {
+    __atomic_store_n(&g_eow_clean_exit, 1, __ATOMIC_RELEASE);
     fflush(stdout);
     fflush(stderr);
     (void)sceSystemServiceLoadExec("exit", NULL);
@@ -549,9 +608,11 @@ static void *eow_ps5_watchdog(void *arg) {
     /* kernel_unstick() zeroes guest condvar words and is strictly opt-in (EOWRECOMP_UNSTICK=1);
      * firing it during a >2s shader compile corrupts live guest condvars and causes freezes. */
     int do_unstick = getenv("EOWRECOMP_UNSTICK") != NULL;
+    (void)rename("/data/eow-ps5/logs/eow.log", "/data/eow-ps5/logs/eow.prev.log");
     int hb_fd = open("/data/eow-ps5/logs/eow.log", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    __atomic_store_n(&g_eow_log_fd, hb_fd, __ATOMIC_RELEASE);
     if (hb_fd >= 0) {
-        const char *hdr = "[eow-ps5] watchdog started\n";
+        const char *hdr = "[eow-ps5] watchdog started (v0.2.0)\n";
         (void)write(hb_fd, hdr, strlen(hdr));
     }
     uint64_t hb_last_pres = 0;
@@ -567,11 +628,39 @@ static void *eow_ps5_watchdog(void *arg) {
             hb_ticks = 0;
             double dt_s = (double)(t_after - hb_last_ns) / 1e9;
             double fps = dt_s > 0.01 ? (double)(cur - hb_last_pres) / dt_s : 0.0;
-            char hb[256];
+            static int trim_ctr = 0;
+            if (++trim_ctr >= 15) { /* every ~30s: return idle ps5_heap segments (hwai 9d67b16) */
+                trim_ctr = 0;
+                (void)plat_mem_trim();
+            }
+            PortPs5Arena arena;
+            PortPs5HeapInfo hi;
+            int aok = port_mem_query_arena(&arena);
+            int hok = port_mem_query_heap(&hi);
+            unsigned long long dmem_used = (aok && arena.dmem_total_bytes >= arena.dmem_free_bytes)
+                                               ? (unsigned long long)((arena.dmem_total_bytes - arena.dmem_free_bytes) >> 20)
+                                               : 0ULL;
+            unsigned long long dmem_tot = aok ? (unsigned long long)(arena.dmem_total_bytes >> 20) : 0ULL;
+            unsigned long long dmem_big = aok ? (unsigned long long)(arena.dmem_largest_bytes >> 20) : 0ULL;
+            unsigned long long fmem_free = aok ? (unsigned long long)(arena.fmem_free_bytes >> 20) : 0ULL;
+            unsigned long long heap_use = hok ? (unsigned long long)(hi.in_use_bytes >> 20) : 0ULL;
+            unsigned long long heap_map = hok ? (unsigned long long)(hi.mapped_bytes >> 20) : 0ULL;
+            unsigned long long libc_fb = hok ? (unsigned long long)hi.libc_fallbacks : 0ULL;
+            uint64_t sh_cnt = 0, sh_bytes = 0;
+            if (eow_nvn_shadow_stats) eow_nvn_shadow_stats(&sh_cnt, &sh_bytes);
+            int live_tex = eow_vk_live_tex_count ? eow_vk_live_tex_count() : -1;
+            int n_chunks = eow_vk_chunk_count ? eow_vk_chunk_count() : -1;
+            unsigned long long n_pipes = eow_vk_pipe_count ? (unsigned long long)eow_vk_pipe_count() : 0ULL;
+            unsigned frg = aok ? (unsigned)arena.free_ranges : 0u;
+            unsigned seg = hok ? (unsigned)hi.segments : 0u;
+            char hb[416];
             int n = snprintf(hb, sizeof(hb),
-                             "[eow-ps5] t=%.1f presents=%llu fps=%.1f sleep=%llums stage=%s\n",
+                             "[eow-ps5] t=%.1f presents=%llu fps=%.1f dmem=%llu/%lluMB big=%lluMB fmem=%lluMB heap=%llu/%lluMB lfb=%llu frg=%u seg=%u shad=%llu/%lluMB tex=%d chk=%d pip=%llu stage=%s\n",
                              (double)t_after / 1e9, (unsigned long long)cur, fps,
-                             (unsigned long long)dt_sleep_ms,
+                             dmem_used, dmem_tot, dmem_big, fmem_free, heap_use, heap_map, libc_fb,
+                             frg, seg,
+                             (unsigned long long)sh_cnt, (unsigned long long)(sh_bytes >> 20),
+                             live_tex, n_chunks, n_pipes,
                              g_eow_ps5_stage ? g_eow_ps5_stage : "?");
             if (n > 0) (void)write(hb_fd, hb, (size_t)n);
             hb_last_pres = cur;
@@ -603,6 +692,7 @@ static void *eow_ps5_watchdog(void *arg) {
 }
 
 void plat_crash_handler_install(void) {
+    eow_ps5_thread_altstack();
     static int g_installed = 0;
     if (!__atomic_exchange_n(&g_installed, 1, __ATOMIC_ACQ_REL)) {
         plat_mem_fault_hook(eow_ps5_fault_hook);

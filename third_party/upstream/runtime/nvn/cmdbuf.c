@@ -37,8 +37,13 @@ static CmdRec *raw_rec(uint64_t at, uint32_t op, uint32_t size) {
 #define CMD_SHADOW 8
 typedef struct { uint64_t guest, size, host; } Shadow;
 static Shadow *g_shadow;
-static uint64_t g_nshadow, g_shadow_cap;
+static uint64_t g_nshadow, g_shadow_cap, g_shadow_bytes;
 static pthread_mutex_t g_shadow_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void eow_nvn_shadow_stats(uint64_t *count, uint64_t *bytes) {
+    if (count) *count = __atomic_load_n(&g_nshadow, __ATOMIC_RELAXED);
+    if (bytes) *bytes = __atomic_load_n(&g_shadow_bytes, __ATOMIC_RELAXED);
+}
 
 static uint64_t shadow_of(uint64_t guest, uint64_t size) {
     pthread_mutex_lock(&g_shadow_lock);
@@ -62,6 +67,7 @@ static uint64_t shadow_of(uint64_t guest, uint64_t size) {
     if (e->size < size) {  // (a bigger chunk at the same address: the old shadow is left alone - a list may use it)
         e->host = (uint64_t)(uintptr_t)malloc(size * CMD_SHADOW);
         if (!e->host) FATAL("nvn: no memory for a %llu KB command shadow\n", (unsigned long long)(size * CMD_SHADOW >> 10));
+        __atomic_fetch_add(&g_shadow_bytes, size * CMD_SHADOW, __ATOMIC_RELAXED);
         e->size = size;
     }
     uint64_t h = e->host;

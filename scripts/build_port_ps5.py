@@ -137,10 +137,11 @@ def available_ram_bytes() -> int:
         return 8 * (1024**3)
 
 
-def default_jobs() -> int:
+def default_jobs(budget_mib: int = 768, reserve_mib: int = 1024) -> int:
     nproc = os.cpu_count() or 4
-    free_gb = available_ram_bytes() // (1024**3)
-    return min(nproc, max(2, free_gb // 3))
+    avail_mib = available_ram_bytes() // (1024 * 1024)
+    usable_mib = max(budget_mib, avail_mib - reserve_mib)
+    return min(nproc, max(1, usable_mib // max(1, budget_mib)))
 
 
 def write_if_changed(path: Path, text: str) -> bool:
@@ -1294,12 +1295,22 @@ def build_eow_ninja(
     ]
 
     objs: list[Path] = [main_obj]
+    # Rule 12c: Longest Processing Time (LPT) order — schedule largest generated chunks first
+    # so heavy TUs never form a single-core tail at the end of parallel compilation.
+    chunk_items: list[tuple[int, str, Path]] = []
     for mod, files in mods.items():
         for src in files:
-            obj = build_dir / "obj" / mod / f"{src.stem}.o"
-            lines.append(f"build {ninja_path(obj)}: cc_gen {ninja_path(src)}")
-            lines.append("  pool = gen")
-            objs.append(obj)
+            try:
+                sz = src.stat().st_size
+            except OSError:
+                sz = 0
+            chunk_items.append((sz, mod, src))
+    chunk_items.sort(key=lambda item: (-item[0], item[1], item[2].name))
+    for _, mod, src in chunk_items:
+        obj = build_dir / "obj" / mod / f"{src.stem}.o"
+        lines.append(f"build {ninja_path(obj)}: cc_gen {ninja_path(src)}")
+        lines.append("  pool = gen")
+        objs.append(obj)
 
     entry_obj = build_dir / "obj" / "gamelib_entry.o"
     lines.append(f"build {ninja_path(entry_obj)}: cc_entry {ninja_path(gamelib_entry)}")
@@ -1668,7 +1679,6 @@ def build_eow_port(
         raise SystemExit("Missing 'ninja' build tool in PATH.")
 
     exefs_dir, base_romfs, _, _ = discover_game_paths(game_dir.expanduser().resolve())
-    job_count = jobs if jobs is not None else default_jobs()
     work_root = _writable_work_root(out_dir)
     build_root = work_root / "build"
     gen_dir = build_root / "generated"
@@ -1676,7 +1686,10 @@ def build_eow_port(
     resolved_out = (out_dir if out_dir is not None else PROJECT_ROOT / "out" / f"{TITLE_ID}-{mode}").resolve()
     build_dir.mkdir(parents=True, exist_ok=True)
 
+    # Rule 12c: run Python codegen in its own subprocesses FIRST, then compute clang jobs
+    # from live MemAvailable after codegen RAM has been reclaimed by the OS.
     mods = run_eow_codegen(exefs_dir, gen_dir, force=force_lift)
+    job_count = jobs if jobs is not None else default_jobs()
     runtime_lib = build_runtime_ps5.build_runtime(
         mode=mode,
         jobs=job_count,

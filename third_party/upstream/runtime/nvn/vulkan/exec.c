@@ -82,6 +82,8 @@ static void wait_account(uint64_t ns) {
 }
 
 static void cq_resolve_done(uint64_t done);
+#define RING_SPLIT_CHUNKS 2
+static bool ring_split_due;
 
 void vk_wait_seq(uint64_t seq) {
     if (!seq) { wait_why = NULL; return; }
@@ -377,6 +379,10 @@ static void dl_note(const char *fmt, ...) {
 }
 void vk_dl_note_upload(void *img, uint32_t w, uint32_t h, uint32_t lv) { dl_note("  upload %p %ux%u lv%u", img, w, h, lv); }
 void vk_devlost_dump(void) {
+#ifdef __PROSPERO__
+    extern void eow_ps5_log_fatal(const char *fmt, ...);
+    eow_ps5_log_fatal("[vk] vk_devlost_dump triggered");
+#endif
     if (!dl_on) return;
     LOG("[vk] last GPU operations before the device loss (oldest first):\n");
     for (unsigned i = dl_n > 64 ? dl_n - 64 : 0; i < dl_n; i++) LOG("[vk]   %s\n", dl_ring[i & 63]);
@@ -454,6 +460,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     cur_sub = (cur_sub + 1) % SUBS;
     stat_flushes++;
     cum_submits++;
+    ring_split_due = false;
     ring_retire();
     vk_collect_dead();
 }
@@ -513,15 +520,26 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout) {
 }
 
 // ================================================================== transient memory ring
-// 64 MB host-visible chunks (device-local when the GPU exposes resizable BAR); a chunk is reused once every
-// submission that allocated from it has completed.
+// Host-visible upload chunks; a chunk is reused once every submission that allocated from it has completed.
+// On PS5 (__PROSPERO__), cap at 4 x 32 MiB (128 MiB vs 8 x 64 MiB = 512 MiB) and wait on the oldest
+// submitted chunk when full (ReTri #274 / d93baf1), reclaiming ~384 MiB of unified DMEM.
+#ifdef __PROSPERO__
+#define CHUNK_SIZE (32ull << 20)
+#define RING_MAX_CHUNKS 4
+#else
 #define CHUNK_SIZE (64ull << 20)
+#define RING_MAX_CHUNKS 16
+#endif
 typedef struct { VkBuffer buf; VmaAllocation mem; uint8_t *ptr; uint64_t size, used, seq; } Chunk;
 static Chunk *chunks;
 static int nchunks, active = -1;
+int eow_vk_chunk_count(void) { return __atomic_load_n(&nchunks, __ATOMIC_RELAXED); }
+uint64_t eow_vk_pipe_count(void) { return (uint64_t)atomic_load_explicit(&vk_pipelines_made, memory_order_relaxed); }
 
 static int new_chunk(uint64_t size) {
-    chunks = realloc(chunks, (nchunks + 1) * sizeof *chunks);
+    Chunk *nc = realloc(chunks, (nchunks + 1) * sizeof *chunks);
+    if (!nc) return -1;
+    chunks = nc;
     Chunk *c = &chunks[nchunks];
     memset(c, 0, sizeof *c);
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
@@ -532,7 +550,12 @@ static int new_chunk(uint64_t size) {
                                   .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
     if (getenv("EOWRECOMP_VK_RING_SYSMEM")) ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;  // (test: a GPU without resizable BAR)
     VmaAllocationInfo info;
-    VK_CHECK(vmaCreateBuffer(g_vk.vma, &bi, &ai, &c->buf, &c->mem, &info));
+    VkResult r = vmaCreateBuffer(g_vk.vma, &bi, &ai, &c->buf, &c->mem, &info);
+    if (r != VK_SUCCESS) {
+        static int nlog;
+        if (nlog++ < 3) LOG("[vk] transient ring: no memory for chunk %d (%llu MB, error %d)\n", nchunks, (unsigned long long)(size >> 20), r);
+        return -1;
+    }
     c->ptr = info.pMappedData;
     c->size = size;
     if (!nchunks) {  // where the ring lives: device-local (resizable BAR) or system memory read across PCIe
@@ -563,11 +586,32 @@ VkSpan vk_transient(uint64_t size, uint64_t align) {
     int pick = -1;
     for (int i = 0; i < nchunks; i++)
         if (i != active && chunks[i].seq <= done && chunks[i].size >= size) { pick = i; break; }
-    if (pick < 0) pick = new_chunk(size > CHUNK_SIZE ? size : CHUNK_SIZE);
+    static bool ring_full;
+    if (pick < 0 && !ring_full && nchunks < RING_MAX_CHUNKS) {
+        pick = new_chunk(size > CHUNK_SIZE ? size : CHUNK_SIZE);
+        if (pick < 0) ring_full = true;
+    }
+    if (pick < 0) {
+        uint64_t oldest = 0;
+        for (int i = 0; i < nchunks; i++)
+            if (i != active && chunks[i].seq < pending && chunks[i].size >= size && (pick < 0 || chunks[i].seq < oldest))
+                pick = i, oldest = chunks[i].seq;
+        if (pick >= 0) {
+            wait_why = "transient ring full";
+            vk_wait_seq(oldest);
+        } else if ((pick = new_chunk(size > CHUNK_SIZE ? size : CHUNK_SIZE)) < 0) {
+            FATAL("the graphics card ran out of memory for uploads (%llu MB needed, %d chunks in use)\n",
+                  (unsigned long long)(size >> 20), nchunks);
+        }
+    }
     active = pick;
     chunks[pick].used = size;
     chunks[pick].seq = pending;
     stat_upload_bytes += size;
+    int held = 0;
+    for (int i = 0; i < nchunks; i++)
+        if (chunks[i].seq == pending) held++;
+    if (held >= RING_SPLIT_CHUNKS) ring_split_due = true;
     return (VkSpan){chunks[pick].buf, 0, chunks[pick].ptr};
 }
 
@@ -651,6 +695,10 @@ static void wk_label(int kind, uint64_t code, uint64_t size, uint64_t vcode, uin
 }
 
 static void *worker(void *a) {
+#ifdef __PROSPERO__
+    extern void eow_ps5_thread_altstack(void);
+    eow_ps5_thread_altstack();
+#endif
     int id = (int)(intptr_t)a;
     tl_wk = id;
     for (;;) {
@@ -713,6 +761,10 @@ static pthread_mutex_t tjobs_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t tjobs_cond = PTHREAD_COND_INITIALIZER;
 static void *translator(void *a) {
     (void)a;
+#ifdef __PROSPERO__
+    extern void eow_ps5_thread_altstack(void);
+    eow_ps5_thread_altstack();
+#endif
     for (;;) {
         pthread_mutex_lock(&tjobs_lock);
         while (!tjobs_head) pthread_cond_wait(&tjobs_cond, &tjobs_lock);
@@ -739,7 +791,15 @@ static void run_translate(void (*fn)(void *), void *arg) {
         return;
     }
     static bool started;
-    if (!started) { started = true; pthread_t t; pthread_create(&t, NULL, translator, NULL); }
+    if (!started) {
+        started = true;
+        pthread_t t;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 4u << 20);  // PS5 default pthread stack is tiny; translate.c + NIR need >= 4 MiB
+        pthread_create(&t, &attr, translator, NULL);
+        pthread_attr_destroy(&attr);
+    }
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->next = NULL;
     atomic_fetch_add(&g_tq_len, 1);
@@ -768,7 +828,11 @@ static void run_job(void (*fn)(void *), void *arg) {
         if (e && atoi(e) > 0) n = atoi(e) > MAX_WORKERS ? MAX_WORKERS : atoi(e);
         LOG("[vk] %d shader/pipeline worker threads\n", n);
         atomic_store(&g_nworkers, n);
-        for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, worker, (void *)(intptr_t)i); }
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 4u << 20);  // Mesa RADV NIR/ACO compiler needs >= 4 MiB stack on PS5
+        for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, &attr, worker, (void *)(intptr_t)i); }
+        pthread_attr_destroy(&attr);
     }
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->next = NULL;
@@ -1000,6 +1064,13 @@ static inline bool ss_need(uint32_t bit, bool same) {
 static void vk_end_pass_at(int line);
 void vk_end_pass(void) { vk_end_pass_at(0); }
 #define vk_end_pass() vk_end_pass_at(__LINE__)
+static void ring_split(void) {
+    if (ring_split_due) {
+        ring_split_due = false;
+        vk_end_pass();
+        renderer_submit();
+    }
+}
 static void vk_end_pass_at(int line) {
     if (!in_pass) return;
     if (prof && line < 4096) prof_end_line[line]++;
@@ -1311,6 +1382,7 @@ typedef struct {
     VkDescriptorSetLayout set_layout[2];
     VkPipelineLayout layout;
     bool vs_uses_vid;
+    size_t vs_msl_len, fs_msl_len;
     _Atomic int state;  // 0 building, 1 ready, 2 failed
 } Prog;
 
@@ -1337,9 +1409,15 @@ static void save_glsl(const char *src, uint64_t addr, const char *suffix) {
 static void compile_program(void *arg) {
     Prog *p = arg;
     size_t nv = 0, nf = 0;
-    wk_label(1, p->code[1], strlen(p->fi->msl), p->code[0], strlen(p->vi->msl));
-    uint32_t *sv = vk_glsl_to_spirv(p->vi->msl, STAGE_VERTEX, "vs", &nv);
-    uint32_t *sf = sv ? vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf) : NULL;
+    size_t vs_len = (p->vi && p->vi->msl) ? strlen(p->vi->msl) : p->vs_msl_len;
+    size_t fs_len = (p->fi && p->fi->msl) ? strlen(p->fi->msl) : p->fs_msl_len;
+    p->vs_msl_len = vs_len;
+    p->fs_msl_len = fs_len;
+    wk_label(1, p->code[1], fs_len, p->code[0], vs_len);
+    uint32_t *sv = (p->vi && p->vi->msl) ? vk_glsl_to_spirv(p->vi->msl, STAGE_VERTEX, "vs", &nv) : NULL;
+    uint32_t *sf = (sv && p->fi && p->fi->msl) ? vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf) : NULL;
+    if (p->vi && p->vi->msl) { free(p->vi->msl); p->vi->msl = NULL; }
+    if (p->fi && p->fi->msl) { free(p->fi->msl); p->fi->msl = NULL; }
     if (!sv || !sf) { free(sv); free(sf); atomic_store(&p->state, 2); return; }
     p->nbinds = vk_reflect(sv, nv, p->binds, MAX_BIND);
     p->nbinds += vk_reflect(sf, nf, p->binds + p->nbinds, MAX_BIND - p->nbinds);
@@ -1374,6 +1452,8 @@ static bool translate_program_now(Prog *p) {
         return false;
     }
     p->vs_uses_vid = strstr(p->vi->msl, "gl_VertexIndex") != NULL;
+    p->vs_msl_len = p->vi->msl ? strlen(p->vi->msl) : 0;
+    p->fs_msl_len = p->fi->msl ? strlen(p->fi->msl) : 0;
     return true;
 }
 
@@ -1437,7 +1517,7 @@ static uint64_t cs_content_key(uint64_t ch, const uint32_t local[3]) {
     return h ? h : 1;
 }
 
-#define PROG_TAB 4096
+#define PROG_TAB 16384
 static struct { uint64_t key; Prog *prog; } prog_tab[PROG_TAB];
 
 // Handle slots of a stage whose texture is read through the stencil aspect (ShaderKey.stencil_tex). The rift's ribbon shader
@@ -1694,7 +1774,7 @@ typedef struct {
 } PipeKey;
 
 typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; } Pipe;  // state: 0 building, 1 ready, 2 failed
-#define PIPE_TAB 8192
+#define PIPE_TAB 32768
 static struct { uint64_t key; Pipe *pipe; } pipe_tab[PIPE_TAB];
 
 // 8 bytes a step (PipeKey is ~700 bytes, hashed per draw); in-memory tables only - hmix values are compared with
@@ -1719,7 +1799,7 @@ static VkPrimitiveTopology topo_class_base(uint8_t c) {
 static void build_pipeline(void *arg) {
     Pipe *pp = arg;
     PipeKey *k = &pp->k;
-    wk_label(2, k->prog->code[1], strlen(k->prog->fi->msl), k->prog->code[0], strlen(k->prog->vi->msl));
+    wk_label(2, k->prog->code[1], k->prog->fs_msl_len, k->prog->code[0], k->prog->vs_msl_len);
     {   // Windows log (Radeon RX 580, 2026-11-08): pipelines for a ~50 KB fragment shader (code 72a5c12e00) never finished -
         // 186 s and counting, private memory up to 38 GB, every worker eventually stuck. EOWRECOMP_MAX_FS_GLSL=<bytes>
         // fails those pipelines at once (their draws are skipped) so the rest can render.
@@ -1729,15 +1809,15 @@ static void build_pipeline(void *arg) {
         // minutes pairs a 75 KB fragment shader with a 108 KB vertex shader, code 72a5c0e100)
         static size_t vlim = (size_t)-1;
         if (vlim == (size_t)-1) { const char *e = getenv("EOWRECOMP_MAX_VS_GLSL"); vlim = e && atoi(e) > 0 ? (size_t)atoi(e) : 0; }
-        if (vlim && strlen(k->prog->vi->msl) > vlim) {
+        if (vlim && k->prog->vs_msl_len > vlim) {
             LOG("[vk] pipeline skipped: vs code %llx has %zu bytes of GLSL (EOWRECOMP_MAX_VS_GLSL=%zu)\n",
-                (unsigned long long)k->prog->code[0], strlen(k->prog->vi->msl), vlim);
+                (unsigned long long)k->prog->code[0], k->prog->vs_msl_len, vlim);
             atomic_store(&pp->state, 2);
             return;
         }
-        if (lim && strlen(k->prog->fi->msl) > lim) {
+        if (lim && k->prog->fs_msl_len > lim) {
             LOG("[vk] pipeline skipped: fs code %llx has %zu bytes of GLSL (EOWRECOMP_MAX_FS_GLSL=%zu)\n",
-                (unsigned long long)k->prog->code[1], strlen(k->prog->fi->msl), lim);
+                (unsigned long long)k->prog->code[1], k->prog->fs_msl_len, lim);
             atomic_store(&pp->state, 2);
             return;
         }
@@ -1798,7 +1878,14 @@ static void build_pipeline(void *arg) {
     VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pp->pipe);
     if (r != VK_SUCCESS) {
         static int n;
-        if (n++ < 10) LOG("[vk] pipeline creation failed: %d\n", r);
+        if (n++ < 10) {
+            LOG("[vk] pipeline creation failed: %d\n", r);
+#ifdef __PROSPERO__
+            extern void eow_ps5_vk_diag(const char *fmt, ...);
+            eow_ps5_vk_diag("[vk] vkCreateGraphicsPipelines failed rc=%d ncolor=%u depth=%d stencil=%d\n",
+                            (int)r, k->ncolor, (int)k->depth, (int)k->stencil);
+#endif
+        }
     }
     atomic_fetch_add(&stat_compiles, 1), atomic_fetch_add(&vk_pipelines_made, 1);
     atomic_store(&pp->state, r == VK_SUCCESS ? 1 : 2);
@@ -2976,8 +3063,9 @@ typedef struct { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3]; } C
 static void build_compute(void *arg) {
     CsProg *cp = arg;
     size_t n = 0;
-    wk_label(3, 0, strlen(cp->si->msl), 0, 0);
-    uint32_t *spv = vk_glsl_to_spirv(cp->si->msl, STAGE_COMPUTE, "cs", &n);
+    wk_label(3, 0, (cp->si && cp->si->msl) ? strlen(cp->si->msl) : 0, 0, 0);
+    uint32_t *spv = (cp->si && cp->si->msl) ? vk_glsl_to_spirv(cp->si->msl, STAGE_COMPUTE, "cs", &n) : NULL;
+    if (cp->si && cp->si->msl) { free(cp->si->msl); cp->si->msl = NULL; }
     if (!spv) { atomic_store(&cp->p.state, 2); return; }
     cp->p.nbinds = vk_reflect(spv, n, cp->p.binds, MAX_BIND);
     VkShaderModule m = vk_module(spv, n);
@@ -3062,6 +3150,7 @@ void vk_indirect_stats(char *buf, size_t size) {
 }
 static bool ind_dirty;  // a compute dispatch was recorded since the last flush: indirect arguments may still be unwritten
 static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
+    ring_split();
     snap_reason = "compute"; snapshots_invalidate(NULL);
     if (!st.program || !gx || !gy || !gz) return;
     CsProg *cp = compute_program(st.program);
@@ -3171,6 +3260,7 @@ static bool topology(uint32_t mode, VkPrimitiveTopology *t, uint8_t *cls) {
 
 static bool draw_(CmdRec *r, bool indexed, VkBuffer ind_buf, VkDeviceSize ind_off);
 static void draw(CmdRec *r, bool indexed) {
+    ring_split();
     PROF_T0();
     draw_(r, indexed, VK_NULL_HANDLE, 0);
     PROF_ADD(prof_draw);
@@ -3943,6 +4033,7 @@ static void copy_region_dims(NvnTexture *t, const TexRefRec *ref, const FormatIn
 }
 
 static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
+    ring_split();
     snap_reason = "buf2tex"; snapshots_invalidate(NULL);
     NvnTexture *t = (NvnTexture *)(uintptr_t)dst->tex;
     if (!t || !src) return;

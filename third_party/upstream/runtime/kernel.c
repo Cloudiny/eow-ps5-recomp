@@ -899,12 +899,30 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         x[1] = o ? ((KThread *)o)->id : 0;
         break;
     }
-    case 0x26:  // Break
+    case 0x26: {  // Break
         if (x[0] & 0x80000000u) { LOG("[kernel] Break notification %llx\n", x[0]); x[0] = R_OK; break; }
-        if (x[1] && x[2] == 4)  // (nn::Abort: the info is the failing Result - module + description)
-            LOG("[kernel] svcBreak result %#x (module %u, description %u)\n", *(uint32_t *)(uintptr_t)x[1],
-                *(uint32_t *)(uintptr_t)x[1] & 0x1FF, (*(uint32_t *)(uintptr_t)x[1] >> 9) & 0x1FFF);
-        FATAL("svcBreak(reason=%llx, info=%llx, size=%llx) at %llx\n", x[0], x[1], x[2], pc);
+        uint32_t res = 0, mod = 0, desc = 0;
+        if (x[1] && x[2] == 4) {  // (nn::Abort: the info is the failing Result - module + description)
+            res = *(uint32_t *)(uintptr_t)x[1];
+            mod = res & 0x1FFu;
+            desc = (res >> 9) & 0x1FFFu;
+            LOG("[kernel] svcBreak result %#x (module %u, description %u)\n", res, mod, desc);
+        }
+        char bt[256];
+        int bl = 0;
+        uint64_t fp = c->x[29];
+        for (int i = 0; i < 8 && fp >= 0x7000000000ull && (fp & 7ull) == 0 && bl < (int)sizeof(bt) - 24; i++) {
+            uint64_t *p = (uint64_t *)(uintptr_t)fp;
+            uint64_t next = p[0], lr_i = p[1];
+            bl += snprintf(bt + bl, sizeof(bt) - (size_t)bl, "%s%llx", i ? "," : "", (unsigned long long)lr_i);
+            if (next <= fp || next - fp > 0x100000ull) break;
+            fp = next;
+        }
+        bt[bl] = '\0';
+        FATAL("svcBreak(reason=%llx, info=%llx, size=%llx, res=%#x, mod=%u, desc=%u) at %llx lr=%llx bt=[%s]\n",
+              (unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)x[2],
+              res, mod, desc, (unsigned long long)pc, (unsigned long long)c->x[30], bt);
+    }
     case 0x27: debug_string(x[0], x[1]); x[0] = R_OK; break;
     case 0x29: {  // GetInfo(_, id0, handle, id1)
         uint32_t id0 = (uint32_t)x[1];
