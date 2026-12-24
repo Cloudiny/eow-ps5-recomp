@@ -612,7 +612,7 @@ static void *eow_ps5_watchdog(void *arg) {
     int hb_fd = open("/data/eow-ps5/logs/eow.log", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     __atomic_store_n(&g_eow_log_fd, hb_fd, __ATOMIC_RELEASE);
     if (hb_fd >= 0) {
-        const char *hdr = "[eow-ps5] watchdog started (v0.2.0)\n";
+        const char *hdr = "[eow-ps5] watchdog started (v0.2.1)\n";
         (void)write(hb_fd, hdr, strlen(hdr));
     }
     uint64_t hb_last_pres = 0;

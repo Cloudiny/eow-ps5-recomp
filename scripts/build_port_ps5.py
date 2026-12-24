@@ -834,6 +834,7 @@ def link_and_package(
             str(KIT_DIR / "link" / "native"),
         ]
         + [place(a) for a in lk["flags"]]
+        + list(build_runtime_ps5.PS5_LOWLEVEL_WRAP_FLAGS)
         + [
             "--version-script",
             str(KIT_DIR / "link" / "native" / "app-symbols.map"),
@@ -957,7 +958,10 @@ def link_and_package(
     param["conceptId"] = concept_digits[-5:]
     param["contentId"] = f"UP9000-{TITLE_ID}_00-PS5{clean_tag}0000001"[:36]
     param["attribute3"] = 0x140040
-    param.setdefault("kernel", {})["flexibleMemorySize"] = FLEXIBLE_MEMORY_BYTES
+    kernel_cfg = param.setdefault("kernel", {})
+    kernel_cfg["flexibleMemorySize"] = FLEXIBLE_MEMORY_BYTES
+    kernel_cfg["cpuPageTableSize"] = 134217728
+    kernel_cfg["gpuPageTableSize"] = 67108864
     suffix = " (Headless)" if mode == "headless" else ""
     display_title = f"{APP_TITLE}{suffix}"
     param["localizedParameters"] = {

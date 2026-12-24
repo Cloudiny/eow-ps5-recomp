@@ -326,7 +326,7 @@ bool SDLCALL SDL_Vulkan_CreateSurface(
     }
 
     /* Read user-selected PS5 output resolution from <data_root>/ps5_output_res.txt (or /app0 fallback). */
-    uint32_t want_w = 1920, want_h = 1080;
+    uint32_t want_w = 3840, want_h = 2160;
     const char *root = getenv("EOWRECOMP_DATA_ROOT");
     FILE *rf = NULL;
     if (root && *root) {

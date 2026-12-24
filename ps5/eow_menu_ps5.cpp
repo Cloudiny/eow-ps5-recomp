@@ -64,7 +64,7 @@ enum {
 
 /* ---- State ---- */
 static std::atomic<int> g_menu_open{0};
-static std::atomic<int> g_hud_mode{0}; /* 0=off, 1=compact pill, 2=full PS5 card */
+static std::atomic<int> g_hud_mode{1}; /* 0=off, 1=compact pill, 2=full PS5 card */
 static int g_sel = 0;
 static bool g_exit_confirm = false;
 static int g_nav_cooldown = 0;
@@ -141,7 +141,7 @@ static int g_out_res_idx = -1;
 
 static int out_res_get_idx(void) {
     if (g_out_res_idx >= 0) return g_out_res_idx;
-    g_out_res_idx = 0;
+    g_out_res_idx = 2; /* Default: 4K 2160p (4K FSR) */
     const char *root = getenv("EOWRECOMP_DATA_ROOT");
     FILE *f = NULL;
     if (root && *root) {
@@ -279,18 +279,22 @@ static void item_text(int item, const char **label, char *val, size_t vsz) {
     case ITEM_OUT_RES: {
         *label = tr("Salida HDMI PS5 (reiniciar)", "PS5 HDMI Output (restart)");
         int idx = out_res_get_idx();
-        if (idx == 1) snprintf(val, vsz, "%s", tr("1440p (Experimental)", "1440p (Experimental)"));
-        else if (idx == 2) snprintf(val, vsz, "%s", tr("4K 2160p (Experimental)", "4K 2160p (Experimental)"));
-        else snprintf(val, vsz, "%s", tr("1080p (Recomendado)", "1080p (Recommended)"));
+        if (idx == 1) snprintf(val, vsz, "%s", tr("1440p", "1440p"));
+        else if (idx == 2) snprintf(val, vsz, "%s", tr("4K 2160p (Predeterminado)", "4K 2160p (Default)"));
+        else snprintf(val, vsz, "%s", tr("1080p", "1080p"));
         break;
     }
     case ITEM_RES:
         *label = tr("Resolución Interna", "Internal Resolution");
         switch (g_settings.res_mode) {
         case RES_DYNAMIC: snprintf(val, vsz, "%s", tr("Dinámica (60 FPS)", "Dynamic (60 FPS)")); break;
-        case RES_Q75:     snprintf(val, vsz, "75%%"); break;
+        case RES_Q75:
+            if (out_res_get_idx() == 2) snprintf(val, vsz, "%s", tr("4K FSR (75% -> 4K)", "4K FSR (75% -> 4K)"));
+            else if (out_res_get_idx() == 1) snprintf(val, vsz, "%s", tr("1440p FSR (75% -> 1440p)", "1440p FSR (75% -> 1440p)"));
+            else snprintf(val, vsz, "%s", tr("75% (FSR)", "75% (FSR)"));
+            break;
         case RES_Q50:     snprintf(val, vsz, "50%%"); break;
-        case 2:           snprintf(val, vsz, "%s", tr("2x (4K Supersample)", "2x (4K Supersample)")); break;
+        case 2:           snprintf(val, vsz, "%s", tr("4K 2x (Supersample)", "4K 2x (Supersample)")); break;
         default:          snprintf(val, vsz, "%s", tr("Nativa (Salida PS5)", "Native (PS5 Output)")); break;
         }
         break;
@@ -318,7 +322,7 @@ static void item_text(int item, const char **label, char *val, size_t vsz) {
             snprintf(val, vsz, "%s", tr("Síncrona", "Sync"));
         break;
     case ITEM_HUD:
-        *label = tr("HUD de Rendimiento (L3+R3)", "Performance HUD (L3+R3)");
+        *label = tr("HUD de FPS (L3+R3)", "FPS HUD (L3+R3)");
         switch (g_hud_mode.load()) {
         case 1:  snprintf(val, vsz, "%s", tr("Compacto", "Compact Pill")); break;
         case 2:  snprintf(val, vsz, "%s", tr("Tarjeta PS5", "Full PS5 Card")); break;
@@ -430,11 +434,22 @@ static void update_fps_stats(void) {
     }
 }
 
+static const char *hud_res_label(uint32_t phys_h) {
+    bool is_scaled = (g_settings.res_mode == RES_Q75 || g_settings.res_mode == RES_Q50 ||
+                      g_settings.res_mode == RES_DYNAMIC);
+    bool fsr = (g_settings.upscaler == UPSCALE_FSR1) && is_scaled;
+    if (g_settings.res_mode == 2) return "4K 2x";
+    if (phys_h >= 2000u) return fsr ? "4K FSR" : "4K";
+    if (phys_h >= 1400u) return fsr ? "1440p FSR" : "1440p";
+    return fsr ? "1080p FSR" : "1080p";
+}
+
 static void draw_hud_overlay(ImDrawList *dl, float W, float H, uint32_t phys_w, uint32_t phys_h) {
     (void)W;
     int mode = g_hud_mode.load();
     if (mode <= 0) return;
 
+    const char *rtag = hud_res_label(phys_h);
     ImU32 fps_col = g_fps_cur >= 55.0f ? COL_GOOD_GREEN
                   : g_fps_cur >= 28.0f ? COL_TRI_GOLD
                   : COL_WARN_AMBER;
@@ -442,7 +457,7 @@ static void draw_hud_overlay(ImDrawList *dl, float W, float H, uint32_t phys_w, 
     if (mode == 1) {
         /* Compact Echoes Tri-Rod FPS Pill (bottom-left, clear of hearts & buttons) */
         char buf[64];
-        snprintf(buf, sizeof(buf), "%.1f FPS  |  %.1f ms  |  %up", g_fps_cur, g_frame_ms, (unsigned)phys_h);
+        snprintf(buf, sizeof(buf), "%.1f FPS  |  %.1f ms  |  %s", g_fps_cur, g_frame_ms, rtag);
         ImVec2 tsz = g_font_body->CalcTextSizeA(20.0f, FLT_MAX, 0.0f, buf);
         float pw = tsz.x + 56.0f, ph = 36.0f;
         ImVec2 p0(24.0f, H - ph - 20.0f);
@@ -455,7 +470,7 @@ static void draw_hud_overlay(ImDrawList *dl, float W, float H, uint32_t phys_w, 
     }
 
     /* Full PS5 Telemetry Card (bottom-left, clear of hearts & buttons) */
-    float cw = 340.0f, ch = 128.0f;
+    float cw = 370.0f, ch = 128.0f;
     ImVec2 p0(24.0f, H - ch - 20.0f);
     ImVec2 p1(p0.x + cw, p0.y + ch);
     dl->AddRectFilled(p0, p1, COL_NIGHT_BG, 12.0f);
@@ -465,10 +480,16 @@ static void draw_hud_overlay(ImDrawList *dl, float W, float H, uint32_t phys_w, 
 
     char l1[96], l2[96], l3[96];
     snprintf(l1, sizeof(l1), "FPS: %.1f   (%.2f ms)", g_fps_cur, g_frame_ms);
-    snprintf(l2, sizeof(l2), "GPU: RADV NAVI21  %ux%u", (unsigned)phys_w, (unsigned)phys_h);
-    snprintf(l3, sizeof(l3), "%s: %s",
+    snprintf(l2, sizeof(l2), "GPU: RADV  %s (%ux%u)", rtag, (unsigned)phys_w, (unsigned)phys_h);
+    const char *scale_txt = g_settings.res_mode == RES_Q75 ? "75%"
+                          : g_settings.res_mode == RES_Q50 ? "50%"
+                          : g_settings.res_mode == RES_DYNAMIC ? "Dyn"
+                          : g_settings.res_mode == 2 ? "2x"
+                          : "100%";
+    snprintf(l3, sizeof(l3), "%s: %s (%s)",
              tr("Escalador", "Upscaler"),
-             g_settings.upscaler == UPSCALE_FSR1 ? "AMD FSR 1" : tr("Bilineal", "Bilinear"));
+             g_settings.upscaler == UPSCALE_FSR1 ? "AMD FSR 1" : tr("Bilineal", "Bilinear"),
+             scale_txt);
     dl->AddText(g_font_body, 20.0f, ImVec2(p0.x + 18.0f, p0.y + 48.0f), fps_col, l1);
     dl->AddText(g_font_body, 18.0f, ImVec2(p0.x + 18.0f, p0.y + 74.0f), COL_IVORY, l2);
     dl->AddText(g_font_body, 18.0f, ImVec2(p0.x + 18.0f, p0.y + 98.0f), COL_MUTED, l3);

@@ -21,16 +21,18 @@ Settings g_settings = {
     .volume = 1.0f,
     .reverb = true,
     .movie_audio = true,
-    .show_fps = false,
     .vsync = true,
     .fps_limit = 60,
 #ifdef __PROSPERO__
+    .res_mode = RES_Q75,
+    .show_fps = true,
     .sync_shaders = SHADER_SMART,
     .prompts = PROMPTS_PLAYSTATION,
 #else
+    .show_fps = false,
     .sync_shaders = SHADER_SYNC,
 #endif
-    .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows)
+    .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows/PS5)
 };
 
 // The game's own text languages: its RomFS carries these per region (regionUS/USen|USes|USfr|USpt,

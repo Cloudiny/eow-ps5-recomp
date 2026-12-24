@@ -366,6 +366,36 @@ def _augment_seed_nvn2_with_exefs(
     return added
 
 
+def _mem_available_mib() -> int | None:
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    except Exception:
+        pass
+    return None
+
+
+def _default_shader_workers(cpu: int) -> tuple[int, int]:
+    """Return (t_count, p_count) bounded by PS5_SHADER_WORKERS and MemAvailable (~1.8 GiB/worker)."""
+    t_count = min(16, max(4, cpu))
+    p_count = min(8, max(2, cpu // 2))
+    env_w = os.environ.get("PS5_SHADER_WORKERS", "").strip()
+    if env_w.isdigit() and int(env_w) >= 1:
+        cap = int(env_w)
+        p_count = min(p_count, cap)
+        t_count = min(t_count, max(1, cap * 2))
+    avail_mib = _mem_available_mib()
+    if avail_mib is not None:
+        ram_cap = max(1, avail_mib // 1843)
+        p_count = min(p_count, ram_cap)
+        if p_count == 1:
+            t_count = min(t_count, 2)
+        else:
+            t_count = min(t_count, max(2, p_count * 2))
+    return max(1, t_count), max(1, p_count)
+
+
 def _ensure_ps5_shader_prep(xlate_dir: Path, log_cb: Callable[[str], None]) -> Path | None:
     """Build host ps5_shader_prep helper on demand from scripts/ps5_shader_prep.c + vendored runtime."""
     prep_bin = xlate_dir / "ps5_shader_prep"
@@ -510,8 +540,7 @@ def prepare_offline_ps5_shader_cache(
     prep_bin = _ensure_ps5_shader_prep(resolved_xlate_dir, _log)
     if prep_bin is not None and prep_bin.is_file() and os.access(prep_bin, os.X_OK):
         cpu = os.cpu_count() or 8
-        t_count = min(16, max(4, cpu))
-        p_count = min(8, max(2, cpu // 2))
+        t_count, p_count = _default_shader_workers(cpu)
         prep_env = os.environ.copy()
         prep_env.update(ps5_host_caps_env(resolved_caps))
         prep_env[f"{SHADER_ENV_PREFIX}_XLATE"] = str(xlate_exe)
@@ -548,7 +577,13 @@ def prepare_offline_ps5_shader_cache(
                 variants_bin.write_bytes(struct.pack("<I", v_cnt) + bytes(v_recs))
                 prep_cmd.append(str(variants_bin))
         _log(f"[shaders] Translating seed pack ({t_count} threads, {p_count} workers)...")
-        subprocess.run(prep_cmd, env=prep_env, check=True)
+        prep_res = subprocess.run(prep_cmd, env=prep_env, check=False)
+        if prep_res.returncode == -9 and p_count > 1:
+            _log("[shaders] warning: ps5_shader_prep killed (SIGKILL / likely OOM); retrying with 1 thread, 1 worker...")
+            retry_cmd = [str(prep_bin), str(seed_work), "1", "1", *prep_cmd[4:]]
+            prep_res = subprocess.run(retry_cmd, env=prep_env, check=False)
+        if prep_res.returncode != 0:
+            raise subprocess.CalledProcessError(prep_res.returncode, prep_cmd)
     else:
         _log("[shaders] note: ps5_shader_prep helper binary not pre-built; seeding shader-cache directory.")
 

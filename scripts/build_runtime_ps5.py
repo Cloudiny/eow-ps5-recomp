@@ -625,6 +625,9 @@ def collect_sources(
         PS5_DIR / "port_display_ps5.c",
         PS5_DIR / "port_input_ps5.c",
         PS5_DIR / "port_audio_ps5.c",
+        PS5_DIR / "port_fast_mem_ps5.c",
+        PS5_DIR / "port_clock_wrap_ps5.c",
+        PS5_DIR / "port_heap_guard_ps5.c",
         PS5_DIR / "eow_platform_ps5.c",
         PS5_DIR / "eow_gamelib_ps5.c",
         PS5_DIR / "eow_movie_ps5.c",
@@ -819,6 +822,8 @@ def build_runtime(
         dep = obj_dir / f"{rel_no_ext}.d"
         sig = obj_dir / f"{rel_no_ext}.sig"
         flags = list(common_flags)
+        if src.name == "port_fast_mem_ps5.c":
+            flags.extend(["-fno-builtin-memcmp", "-fno-builtin-bcmp"])
         if src.suffix == ".cpp":
             flags.extend(cpp_extra_flags)
         cmd = [str(clang), *flags, "-MD", "-MF", str(dep), "-c", str(src), "-o", str(obj)]
@@ -892,6 +897,19 @@ def build_runtime(
         f"{archive_label} ({size_mib:.2f} MiB) in {dt:.2f}s"
     )
     return archive_path
+
+
+PS5_LOWLEVEL_WRAP_FLAGS: list[str] = [
+    "--wrap=clock_gettime",
+    "--wrap=linear_context_with_opts",
+    "--wrap=ps5_heap_malloc",
+    "--wrap=ps5_heap_calloc",
+    "--wrap=ps5_heap_memalign",
+    "--wrap=ps5_heap_realloc",
+    "--wrap=ps5_heap_free",
+    "--wrap=ps5_heap_usable_size",
+    "--wrap=ps5_heap_owns",
+]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
